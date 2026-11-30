@@ -12,21 +12,22 @@ import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Sedes } from "../../catalog/entities/sedes";
 import {
   Turno,
-  TurnoClassification,
   TurnoPriority,
   TurnoStatus,
 } from "../entities/Turno";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
+import { TurnoClassification } from "../entities/TurnoClassification";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoDayService } from "./turno-day.service";
 import { TurnoQueueService } from "./turno-queue.service";
+import { TurnoFloorRoutingService } from "./turno-floor-routing.service";
 
 interface IssueTurnInput {
   headquarterId: number;
   serviceId: number;
   priority: TurnoPriority;
-  classification: TurnoClassification;
+  classification: unknown;
   documentNumber: string;
   documentTypeId: number;
   name: string;
@@ -43,17 +44,15 @@ export class TurnoIssuanceService {
     return id;
   }
 
-  static resolveClassification(classification: unknown): TurnoClassification {
+  private static normalizeClassification(classification: unknown): string {
     const value =
       typeof classification === "string" ? classification.trim() : "";
-    if (
-      !Object.values(TurnoClassification).includes(value as TurnoClassification)
-    ) {
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(value)) {
       throw new BadRequestError(
         "La clasificación del trámite es requerida y debe ser válida",
       );
     }
-    return value as TurnoClassification;
+    return value;
   }
 
   private static async findPatient(
@@ -102,11 +101,18 @@ export class TurnoIssuanceService {
   static async issue(
     input: IssueTurnInput,
   ): Promise<{ created: boolean; turno: Turno }> {
+    const classificationCode = this.normalizeClassification(input.classification);
     return Turno.getRepository().manager.transaction(
       "READ COMMITTED",
       async (manager) => {
+        const classification = await manager.findOne(TurnoClassification, {
+          where: { code: classificationCode, isActive: true },
+          lock: { mode: "pessimistic_read" },
+        });
+        if (!classification) {
+          throw new BadRequestError("La clasificación del trámite no existe o está inactiva");
+        }
         const patient = await this.findPatient(manager, input);
-        const { start, end } = TurnoDayService.getRange();
         const config = await manager.findOne(TurnoSedeConfig, {
           where: { headquarterId: input.headquarterId, isEnabled: true },
           lock: { mode: "pessimistic_write" },
@@ -122,18 +128,14 @@ export class TurnoIssuanceService {
 
         const siteAssignments = await manager.find(TurnoSedeServicio, {
           where: { headquarterId: input.headquarterId },
-          select: ["serviceId"],
         });
         if (siteAssignments.length === 0) {
           throw new BadRequestError(
             "La sede no tiene servicios de atención configurados",
           );
         }
-        if (
-          !siteAssignments.some(
-            ({ serviceId }) => serviceId === input.serviceId,
-          )
-        ) {
+        const assignment = siteAssignments.find(({ serviceId }) => serviceId === input.serviceId);
+        if (!assignment) {
           throw new BadRequestError(
             "El servicio seleccionado no está habilitado para esta sede",
           );
@@ -147,6 +149,8 @@ export class TurnoIssuanceService {
             "El servicio seleccionado no existe o está inactivo",
           );
 
+        const now = new Date();
+        const { start, end } = TurnoDayService.getRange(now);
         const activeTurn = await manager.findOne(Turno, {
           where: {
             patientId: patient.id,
@@ -157,10 +161,13 @@ export class TurnoIssuanceService {
             ]),
             createdAt: Between(start, end),
           },
-          relations: ["service", "headquarter"],
+          relations: ["service", "headquarter", "floor"],
         });
         if (activeTurn) return { created: false, turno: activeTurn };
 
+        const floor = config.isFloorRoutingEnabled
+          ? await TurnoFloorRoutingService.assignFloor(manager, assignment, now)
+          : null;
         const dailyNumber = await TurnoQueueService.getNextDailyNumber(
           input.headquarterId,
           start,
@@ -177,7 +184,11 @@ export class TurnoIssuanceService {
           ),
           dailyNumber,
           priority: input.priority,
-          classification: input.classification,
+          classificationId: classification.id,
+          classification,
+          floorId: floor?.id ?? null,
+          floor,
+          queueEnteredAt: floor ? now : null,
           status: TurnoStatus.PENDIENTE,
           callCount: 0,
         });
@@ -187,6 +198,7 @@ export class TurnoIssuanceService {
           manager.create(TurnoTracking, {
             turnoId: turno.id,
             status: turno.status,
+            floorId: turno.floorId,
             notes: "Turno creado por paciente móvil",
           }),
         );

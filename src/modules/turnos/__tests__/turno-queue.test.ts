@@ -103,7 +103,7 @@ describe("TurnoQueueService", () => {
       };
       const manager = { createQueryBuilder: () => builder } as unknown as EntityManager;
 
-      const result = await TurnoQueueService.getNextInQueue(manager, 7, [2, 3]);
+      const result = await TurnoQueueService.getNextInQueue(manager, 7, [2, 3], 12);
 
       assert.equal(result, selected);
       assert.ok(
@@ -114,12 +114,22 @@ describe("TurnoQueueService", () => {
         ),
       );
       assert.ok(!filters.some(({ condition }) => condition === "turno.priority = :priority"));
+      assert.ok(filters.some(({ condition, parameters }) => condition === "turno.floorId = :floorId" && parameters?.floorId === 12));
       assert.deepEqual(order, [
         ["CASE WHEN turno.priority = 'PRIORITARIO' THEN 1 ELSE 2 END", "ASC"],
-        ["turno.created_at", "ASC"],
+        ["COALESCE(turno.queueEnteredAt, turno.createdAt)", "ASC"],
         ["turno.id", "ASC"],
       ]);
       assert.equal(lockMode, "pessimistic_write");
+    });
+
+    it("ordena un turno transferido por su reingreso sin cambiar su fecha de emisión", () => {
+      const createdAt = new Date("2026-11-30T13:00:00Z");
+      const transferred = { id: 1, priority: TurnoPriority.GENERAL, createdAt, queueEnteredAt: new Date("2026-11-30T14:00:00Z") };
+      const alreadyWaiting = { id: 2, priority: TurnoPriority.GENERAL, createdAt: new Date("2026-11-30T13:30:00Z") };
+      assert.deepEqual([transferred, alreadyWaiting].sort(TurnoQueueService.compareQueueOrder).map(({ id }) => id), [2, 1]);
+      assert.equal(TurnoQueueService.calculateAheadCount(transferred, [transferred, alreadyWaiting]), 1);
+      assert.equal(transferred.createdAt, createdAt);
     });
 
     it("no consulta la base cuando la sesión no tiene servicios", async () => {

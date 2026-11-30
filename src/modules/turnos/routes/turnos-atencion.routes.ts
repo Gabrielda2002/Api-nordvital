@@ -20,7 +20,10 @@ router.use(authorizeRoles([ROLE_IDS.ADMINISTRADOR, ROLE_IDS.RADICADOR]));
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Módulos activos con su disponibilidad y servicios activos agrupados por sede en servicesByHeadquarter
+ *         description: >-
+ *          Módulos activos con su disponibilidad y servicios activos agrupados por sede en servicesByHeadquarter.
+ *          Cada módulo incluye headquarterSlug, tomado de la configuración pública habilitada de su sede;
+ *          es null cuando la sede no tiene configuración pública habilitada.
  */
 router.get("/opciones", TurnosAtencionController.getOpcionesSesion);
 
@@ -76,13 +79,18 @@ router.post("/sesion/cerrar", TurnosAtencionController.cerrarSesion);
  * @swagger
  * /turnos/atencion/estado-actual:
  *   get:
- *     summary: Obtener sesión, turno activo y cola compatible con los servicios del módulo
+ *     summary: Obtener turno activo, cola elegible e historial del módulo
  *     tags: [Turnos - Atención Asesor]
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Información de sesión, turno activo y cola pendiente filtrada por sede, servicios y día operativo, ordenada con prioritarios primero
+ *         description: >-
+ *           Cola del día por sede, piso y servicios de la sesión, con prioritarios primero.
+ *           pendingQueue incluye turnoId, servicio y classification (code, name o null).
+ *           pendingQueueByClassification contiene los totales para filtrar sin cambiar el orden.
+ *           callHistory incluye una fila por turno llamado en el módulo, con callCount y lastCalledAt.
+ *           activeTurn.patient incluye documento y celular solo durante EN_ATENCION.
  */
 router.get("/estado-actual", TurnosAtencionController.getEstadoActual);
 
@@ -90,7 +98,7 @@ router.get("/estado-actual", TurnosAtencionController.getEstadoActual);
  * @swagger
  * /turnos/atencion/accion:
  *   post:
- *     summary: Ejecutar una acción de turno; LLAMAR reclama el siguiente turno con prioritarios primero y FIFO
+ *     summary: Ejecutar una acción de turno; LLAMAR toma el siguiente o un pendiente elegido
  *     tags: [Turnos - Atención Asesor]
  *     security:
  *       - bearerAuth: []
@@ -107,6 +115,8 @@ router.get("/estado-actual", TurnosAtencionController.getEstadoActual);
  *                 enum: [LLAMAR, RELLAMAR, INICIAR, FINALIZAR, NO_ASISTIO, TRANSFERIR, CANCELAR]
  *               turnoId:
  *                 type: integer
+ *                 minimum: 1
+ *                 description: Con LLAMAR, selecciona ese pendiente elegible; al omitirlo se usa la cola automática por prioridad y antigüedad.
  *               newServiceId:
  *                 type: integer
  *               notes:
@@ -114,11 +124,13 @@ router.get("/estado-actual", TurnosAtencionController.getEstadoActual);
  *                 description: Obligatorio para CANCELAR; motivo de cancelación.
  *     responses:
  *       200:
- *         description: Acción procesada con éxito
+ *         description: >-
+ *           Acción procesada. INICIAR devuelve el contacto del paciente al asesor a cargo.
+ *           TRANSFERIR devuelve el piso de destino si aplica; conserva el código y reingresa en la nueva cola.
  *       409:
- *         description: Conflicto de sesión, turno activo o estado del turno
+ *         description: Conflicto de sesión, turno activo o turno seleccionado ya no disponible en la cola
  *       400:
- *         description: Servicio de destino no asignado a la sede del turno
+ *         description: ID de llamado manual inválido o servicio de destino sin ingreso habilitado. Una transferencia rechazada no modifica el turno de origen.
  */
 router.post("/accion", TurnosAtencionController.ejecutarAccion);
 

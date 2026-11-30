@@ -4,9 +4,9 @@ import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { TurnoQueueService } from "./turno-queue.service";
-import { Between, In } from "typeorm";
-import { TurnoDayService } from "./turno-day.service";
+import { In, IsNull } from "typeorm";
 import { TurnoServiceCoverageService } from "./turno-service-coverage.service";
+import { TurnoFloor } from "../entities/TurnoFloor";
 
 export interface TurnoLlamadoEventPayload {
   turnoId: number;
@@ -19,6 +19,7 @@ export interface TurnoLlamadoEventPayload {
   serviceName: string;
   callCount: number;
   calledAt: Date;
+  floorId?: number | null;
 }
 
 export interface TurnoEstadoEventPayload {
@@ -30,6 +31,8 @@ export interface TurnoEstadoEventPayload {
   moduloName?: string | null;
   aheadCount?: number;
   estimatedWaitMinutes?: number | null;
+  floor?: Pick<TurnoFloor, "id" | "code" | "name"> | null;
+  service?: { id: number; name: string };
   updatedAt: Date;
 }
 
@@ -40,11 +43,13 @@ export interface TurnoRetiradoEventPayload {
   headquarterId: number;
   moduloCode?: string | null;
   moduloName?: string | null;
+  floorId?: number | null;
   updatedAt: Date;
 }
 
 export interface ColaActualizadaEventPayload {
   headquarterId: number;
+  floorId?: number | null;
   pendingCount: number;
   priorityPendingCount: number;
   lastCalledCode?: string | null;
@@ -52,17 +57,28 @@ export interface ColaActualizadaEventPayload {
 }
 
 export class TurnoSocketService {
-  static async notificarCambioSesiones(headquarterId: number): Promise<void> {
-    const activeServiceIds = await TurnoServiceCoverageService.getActiveAssignedServiceIds(headquarterId);
-    if (activeServiceIds.length === 0) return;
+  /**
+   * Las sedes con enrutamiento por piso usan una sala de TV por piso. Las sedes
+   * sin ese modo conservan la sala histórica de la sede.
+   */
+  static getTvRoom(headquarterId: number, floorId?: number | null): string {
+    return floorId == null
+      ? `sede_${headquarterId}_tv`
+      : `sede_${headquarterId}_floor_${floorId}_tv`;
+  }
 
-    const hasCompleteCoverage = await TurnoServiceCoverageService.hasCompleteCoverage(headquarterId);
-    const servicesToRefresh = hasCompleteCoverage
-      ? activeServiceIds.slice(0, 1)
-      : activeServiceIds;
-    await Promise.all(servicesToRefresh.map((serviceId) =>
-      this.notificarAvanceCola(headquarterId, serviceId)
-    ));
+  static async notificarCambioSesiones(headquarterId: number): Promise<void> {
+    const config = await TurnoSedeConfig.findOne({ where: { headquarterId } });
+    const floorIds = config?.isFloorRoutingEnabled
+      ? (await TurnoFloor.find({ where: { headquarterId }, select: ["id"] })).map(({ id }) => id)
+      : [null];
+    await Promise.all(floorIds.map(async (floorId) => {
+      const activeServiceIds = await TurnoServiceCoverageService.getActiveAssignedServiceIds(headquarterId, floorId);
+      if (!activeServiceIds.length) return;
+      const complete = await TurnoServiceCoverageService.hasCompleteCoverage(headquarterId, floorId);
+      const serviceIds = complete ? activeServiceIds.slice(0, 1) : activeServiceIds;
+      await Promise.all(serviceIds.map((serviceId) => this.notificarAvanceCola(headquarterId, serviceId, floorId)));
+    }));
   }
 
   /**
@@ -76,7 +92,7 @@ export class TurnoSocketService {
     }
 
     const sedeRoom = `sede_${headquarterId}`;
-    const tvRoom = `sede_${headquarterId}_tv`;
+    const tvRoom = this.getTvRoom(headquarterId, payload.floorId);
     const ticketRoom = `ticket_${payload.ticketToken}`;
 
     io.to(sedeRoom).emit("turno:llamado", payload);
@@ -98,7 +114,7 @@ export class TurnoSocketService {
     }
 
     const sedeRoom = `sede_${headquarterId}`;
-    const tvRoom = `sede_${headquarterId}_tv`;
+    const tvRoom = this.getTvRoom(headquarterId, payload.floorId);
     const ticketRoom = `ticket_${payload.ticketToken}`;
 
     io.to(sedeRoom).emit("turno:rellamado", payload);
@@ -139,7 +155,7 @@ export class TurnoSocketService {
 
     const sedeRoom = `sede_${payload.headquarterId}`;
     io.to(sedeRoom).emit("cola:actualizada", payload);
-    io.to(`${sedeRoom}_tv`).emit("cola:actualizada", payload);
+    io.to(this.getTvRoom(payload.headquarterId, payload.floorId)).emit("cola:actualizada", payload);
 
     Logger.info(
       `[TurnoSocketService] Evento cola:actualizada emitido a ${sedeRoom} (pendientes: ${payload.pendingCount})`
@@ -157,7 +173,7 @@ export class TurnoSocketService {
     }
 
     const sedeRoom = `sede_${headquarterId}`;
-    const tvRoom = `sede_${headquarterId}_tv`;
+    const tvRoom = this.getTvRoom(headquarterId, payload.floorId);
 
     io.to(sedeRoom).emit("turno:retirado", payload);
     io.to(tvRoom).emit("turno:retirado", payload);
@@ -170,7 +186,7 @@ export class TurnoSocketService {
   static emitTurnoActualizado(headquarterId: number, payload: TurnoRetiradoEventPayload): void {
     if (!io) return;
     io.to(`sede_${headquarterId}`).emit("turno:actualizado", payload);
-    io.to(`sede_${headquarterId}_tv`).emit("turno:actualizado", payload);
+    io.to(this.getTvRoom(headquarterId, payload.floorId)).emit("turno:actualizado", payload);
   }
 
   /**
@@ -180,33 +196,36 @@ export class TurnoSocketService {
   static async notificarAvanceCola(
     headquarterId: number,
     serviceId: number,
+    floorId?: number | null,
   ): Promise<void> {
     try {
       if (!io) return;
 
-      const { start: hoyInicio, end: hoyFin } = TurnoDayService.getRange();
-
-      const pendingBySede = {
-        headquarterId, status: TurnoStatus.PENDIENTE, createdAt: Between(hoyInicio, hoyFin),
-      };
+      const now = new Date();
+      const floorScope = floorId == null ? {} : { floorId };
       const [pendingCount, priorityPendingCount] = await Promise.all([
-        Turno.count({ where: pendingBySede }),
-        Turno.count({ where: { ...pendingBySede, priority: TurnoPriority.PRIORITARIO } }),
+        Turno.count({ where: TurnoQueueService.pendingWhere({ headquarterId, ...floorScope }, now) }),
+        Turno.count({ where: TurnoQueueService.pendingWhere({ headquarterId, ...floorScope, priority: TurnoPriority.PRIORITARIO }, now) }),
       ]);
-      this.emitColaActualizada({ headquarterId, pendingCount, priorityPendingCount, updatedAt: new Date() });
+      this.emitColaActualizada({
+        headquarterId,
+        floorId: floorId ?? null,
+        pendingCount,
+        priorityPendingCount,
+        updatedAt: new Date(),
+      });
 
       const queueServiceIds = await TurnoServiceCoverageService.getQueueServiceIds(
         headquarterId,
         serviceId,
+        floorId,
       );
       const pendingTurns = queueServiceIds.length === 0 ? [] : await Turno.find({
-        where: {
+        where: TurnoQueueService.pendingWhere({
           headquarterId,
           serviceId: In(queueServiceIds),
-          status: TurnoStatus.PENDIENTE,
-          createdAt: Between(hoyInicio, hoyFin),
-        },
-        order: { createdAt: "ASC", id: "ASC" },
+          floorId: floorId ?? IsNull(),
+        }, now),
       });
       if (pendingTurns.length === 0) return;
 
@@ -223,7 +242,7 @@ export class TurnoSocketService {
             where: {
               headquarterId,
               isActive: true,
-              modulo: { isActive: true },
+              modulo: { isActive: true, ...(floorId == null ? {} : { floorId }) },
               serviciosAsignados: { serviceId: turnServiceId },
             },
           }),

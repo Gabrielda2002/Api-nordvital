@@ -1,7 +1,7 @@
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
-import { EntityManager } from "typeorm";
+import { Between, EntityManager, FindOptionsWhere, IsNull } from "typeorm";
 import { TurnoDayService } from "./turno-day.service";
 
 export type TurnoAction =
@@ -23,7 +23,22 @@ export interface QueueServiceCoverageSession {
   serviceIds: number[];
 }
 
+type QueueEntry = Pick<Turno, "id" | "priority" | "createdAt" | "queueEnteredAt">;
+
 export class TurnoQueueService {
+  static entryTime(turno: Pick<Turno, "createdAt" | "queueEnteredAt">): Date {
+    return turno.queueEnteredAt ?? turno.createdAt;
+  }
+
+  static pendingWhere(scope: FindOptionsWhere<Turno>, day = new Date()): FindOptionsWhere<Turno>[] {
+    const { start, end } = TurnoDayService.getRange(day);
+    const status = TurnoStatus.PENDIENTE;
+    return [
+      { ...scope, status, queueEnteredAt: Between(start, end) },
+      { ...scope, status, queueEnteredAt: IsNull(), createdAt: Between(start, end) },
+    ];
+  }
+
   static hasCompleteServiceCoverage(
     activeServiceIds: number[],
     activeModuleIds: number[],
@@ -58,17 +73,17 @@ export class TurnoQueueService {
   /**
    * Comparador determinista de prioridad según la Ley 1171 de Colombia:
    * 1. Turno PRIORITARIO precede a GENERAL sin importar hora de llegada.
-   * 2. Misma prioridad desempata por orden de llegada (FIFO / createdAt más antiguo primero).
+   * 2. Misma prioridad desempata por orden de ingreso a la cola vigente.
    */
   static compareQueueOrder(
-    a: { id: number; priority: TurnoPriority; createdAt: Date },
-    b: { id: number; priority: TurnoPriority; createdAt: Date }
+    a: QueueEntry,
+    b: QueueEntry
   ): number {
     if (a.priority !== b.priority) {
       return a.priority === TurnoPriority.PRIORITARIO ? -1 : 1;
     }
 
-    const timeDiff = a.createdAt.getTime() - b.createdAt.getTime();
+    const timeDiff = TurnoQueueService.entryTime(a).getTime() - TurnoQueueService.entryTime(b).getTime();
     if (timeDiff !== 0) {
       return timeDiff;
     }
@@ -80,8 +95,8 @@ export class TurnoQueueService {
    * Calcula cuántos turnos en estado PENDIENTE están por delante del turno consultado.
    */
   static calculateAheadCount(
-    myTurn: { id: number; priority: TurnoPriority; createdAt: Date },
-    pendingTurns: Array<{ id: number; priority: TurnoPriority; createdAt: Date }>
+    myTurn: QueueEntry,
+    pendingTurns: QueueEntry[]
   ): number {
     return pendingTurns.filter((turn) => {
       if (turn.id === myTurn.id) return false;
@@ -197,31 +212,36 @@ export class TurnoQueueService {
   }
 
   /**
-   * Selecciona y despacha el siguiente turno en cola para la sesión del asesor
-   * respetando la prioridad legal (PRIORITARIO > GENERAL) y orden FIFO.
+   * Bloquea un pendiente elegible: el siguiente por prioridad y FIFO,
+   * o el turno solicitado explícitamente.
    */
   static async getNextInQueue(
     manager: EntityManager,
     headquarterId: number,
     serviceIds: number[],
+    floorId: number | null = null,
+    turnoId?: number,
   ): Promise<Turno | null> {
     if (!serviceIds || serviceIds.length === 0) {
       return null;
     }
 
     const { start, end } = TurnoDayService.getRange();
-    const nextTurno = await manager.createQueryBuilder(Turno, "turno")
+    const query = manager.createQueryBuilder(Turno, "turno")
       .where("turno.headquarter_id = :headquarterId", { headquarterId })
       .andWhere("turno.service_id IN (:...serviceIds)", { serviceIds })
       .andWhere("turno.status = :status", { status: TurnoStatus.PENDIENTE })
-      .andWhere("turno.created_at BETWEEN :start AND :end", { start, end })
+      .andWhere("COALESCE(turno.queueEnteredAt, turno.createdAt) BETWEEN :start AND :end", { start, end })
+      .andWhere(floorId == null ? "turno.floorId IS NULL" : "turno.floorId = :floorId", { floorId })
+      .setLock("pessimistic_write");
+    if (turnoId !== undefined) {
+      return query.andWhere("turno.id = :turnoId", { turnoId }).getOne();
+    }
+    return query
       .orderBy("CASE WHEN turno.priority = 'PRIORITARIO' THEN 1 ELSE 2 END", "ASC")
-      .addOrderBy("turno.created_at", "ASC")
+      .addOrderBy("COALESCE(turno.queueEnteredAt, turno.createdAt)", "ASC")
       .addOrderBy("turno.id", "ASC")
-      .setLock("pessimistic_write")
       .getOne();
-
-    return nextTurno;
   }
 
   /**
@@ -232,7 +252,8 @@ export class TurnoQueueService {
     status: string,
     moduloId?: number | null,
     userId?: number | null,
-    notes?: string | null
+    notes?: string | null,
+    floorId?: number | null,
   ): Promise<TurnoTracking> {
     const tracking = new TurnoTracking();
     tracking.turnoId = turnoId;
@@ -240,6 +261,7 @@ export class TurnoQueueService {
     tracking.moduloId = moduloId || null;
     tracking.userId = userId || null;
     tracking.notes = notes || null;
+    tracking.floorId = floorId ?? null;
 
     return await tracking.save();
   }

@@ -15,12 +15,14 @@ import {
   UnauthorizedError,
 } from "@core/utils/custom-errors";
 import { validateEntity } from "@core/utils/validation-helper";
-import { Between, In } from "typeorm";
-import { TurnoDayService } from "../services/turno-day.service";
+import { In } from "typeorm";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Sedes } from "../../catalog/entities/sedes";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoTracking } from "../entities/TurnoTracking";
+import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
+import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
+import { TurnoAttentionPanelService } from "../services/turno-attention-panel.service";
 
 export class TurnosAtencionController {
   static async getOpcionesSesion(
@@ -32,18 +34,28 @@ export class TurnosAtencionController {
       const userId = Number(req.user?.id);
       if (!userId) throw new UnauthorizedError("Usuario no autenticado");
 
-      const [modules, services, siteAssignments] = await Promise.all([
-        ModuloAtencion.find({
-          where: { isActive: true },
-          relations: ["headquarter"],
-          order: { headquarterId: "ASC", code: "ASC" },
-        }),
-        ServicioAtencion.find({
-          where: { status: true },
-          order: { name: "ASC" },
-        }),
-        TurnoSedeServicio.find({ select: ["headquarterId", "serviceId"] }),
-      ]);
+      const [modules, services, siteAssignments, publicConfigs] =
+        await Promise.all([
+          ModuloAtencion.find({
+            where: { isActive: true },
+            relations: ["headquarter"],
+            order: { headquarterId: "ASC", code: "ASC" },
+          }),
+          ServicioAtencion.find({
+            where: { status: true },
+            order: { name: "ASC" },
+          }),
+          TurnoSedeServicio.find({ select: ["headquarterId", "serviceId"] }),
+          TurnoSedeConfig.find({
+            where: { isEnabled: true },
+            select: ["headquarterId", "slug"],
+          }),
+        ]);
+      const publicSlugs = new Map(
+        publicConfigs.map(
+          ({ headquarterId, slug }) => [headquarterId, slug] as const,
+        ),
+      );
       const activeSessions = await SesionAtencion.find({
         where: { isActive: true },
       });
@@ -57,16 +69,23 @@ export class TurnosAtencionController {
         modules: modules.map((module) => ({
           id: module.id,
           headquarterId: module.headquarterId,
+          headquarterSlug: publicSlugs.get(module.headquarterId) ?? null,
           headquarterName: module.headquarter?.name,
           code: module.code,
           name: module.name,
           isAvailable: !occupiedModuleIds.has(module.id),
         })),
         services: services.map(({ id, name }) => ({ id, name })),
-        servicesByHeadquarter: [...new Set(modules.map(({ headquarterId }) => headquarterId))].map((headquarterId) => {
-          const assignedIds = new Set(siteAssignments
-            .filter((assignment) => assignment.headquarterId === headquarterId)
-            .map(({ serviceId }) => serviceId));
+        servicesByHeadquarter: [
+          ...new Set(modules.map(({ headquarterId }) => headquarterId)),
+        ].map((headquarterId) => {
+          const assignedIds = new Set(
+            siteAssignments
+              .filter(
+                (assignment) => assignment.headquarterId === headquarterId,
+              )
+              .map(({ serviceId }) => serviceId),
+          );
           return {
             headquarterId,
             services: services
@@ -148,26 +167,32 @@ export class TurnosAtencionController {
               );
             }
 
-            for (const serviceId of [...normalizedServiceIds].sort((a, b) => a - b)) {
+            for (const serviceId of [...normalizedServiceIds].sort(
+              (a, b) => a - b,
+            )) {
               const service = await manager.findOne(ServicioAtencion, {
                 where: { id: serviceId, status: true },
                 lock: { mode: "pessimistic_read" },
               });
               if (!service) {
-                throw new BadRequestError("Uno o varios servicios seleccionados no existen o están inactivos");
+                throw new BadRequestError(
+                  "Uno o varios servicios seleccionados no existen o están inactivos",
+                );
               }
             }
 
-          const siteAssignments = await manager.find(TurnoSedeServicio, {
-            where: {
-              headquarterId: activeModulo.headquarterId,
-              serviceId: In(normalizedServiceIds),
-            },
-            select: ["serviceId"],
-          });
-          if (siteAssignments.length !== normalizedServiceIds.length) {
-            throw new BadRequestError("Uno o varios servicios no están habilitados para la sede del módulo");
-          }
+            const siteAssignments = await manager.find(TurnoSedeServicio, {
+              where: {
+                headquarterId: activeModulo.headquarterId,
+                serviceId: In(normalizedServiceIds),
+              },
+              select: ["serviceId"],
+            });
+            if (siteAssignments.length !== normalizedServiceIds.length) {
+              throw new BadRequestError(
+                "Uno o varios servicios no están habilitados para la sede del módulo",
+              );
+            }
 
             const moduloOcupado = await manager.findOne(SesionAtencion, {
               where: { moduloId: activeModulo.id, isActive: true },
@@ -213,7 +238,7 @@ export class TurnosAtencionController {
         activeModulo.headquarterId,
         ...previousSessions.map(({ headquarterId }) => headquarterId),
       ]);
-    await Promise.all(
+      await Promise.all(
         [...affectedHeadquarterIds].map((headquarterId) =>
           TurnoSocketService.notificarCambioSesiones(headquarterId),
         ),
@@ -312,6 +337,8 @@ export class TurnosAtencionController {
           activeTurn: null,
           pendingQueue: [],
           pendingQueueCount: 0,
+          pendingQueueByClassification: [],
+          callHistory: [],
         });
       }
 
@@ -319,27 +346,48 @@ export class TurnosAtencionController {
       const activeTurn = await Turno.findOne({
         where: {
           currentUserId: userId,
+          currentModuloId: sesion.moduloId,
+          headquarterId: sesion.headquarterId,
           status: In([TurnoStatus.LLAMADO, TurnoStatus.EN_ATENCION]),
         },
-        relations: ["patient", "service", "currentModulo"],
+        relations: { patient: true, service: true },
+        select: {
+          id: true,
+          ticketCode: true,
+          priority: true,
+          status: true,
+          callCount: true,
+          calledAt: true,
+          startedAt: true,
+          patient: {
+            id: true,
+            name: true,
+            documentNumber: true,
+            phoneNumber: true,
+          },
+          service: { id: true, name: true },
+        },
       });
 
       const serviceIds = sesion.serviciosAsignados.map((s) => s.serviceId);
-      const { start, end } = TurnoDayService.getRange();
-      const pendingTurns =
-        serviceIds.length > 0
-          ? await Turno.find({
-              where: {
-                headquarterId: sesion.headquarterId,
-                serviceId: In(serviceIds),
-                status: TurnoStatus.PENDIENTE,
-                createdAt: Between(start, end),
-              },
-              relations: ["patient", "service"],
-            })
-          : [];
-      pendingTurns.sort(TurnoQueueService.compareQueueOrder);
-      const pendingCount = pendingTurns.length;
+      const floorId = await TurnoFloorRoutingService.queueFloorId(
+        sesion.headquarterId,
+        sesion.modulo?.floorId,
+      );
+      const now = new Date();
+      const [queue, callHistory] = await Promise.all([
+        TurnoAttentionPanelService.getQueue(
+          sesion.headquarterId,
+          floorId,
+          serviceIds,
+          now,
+        ),
+        TurnoAttentionPanelService.getCallHistory(
+          sesion.headquarterId,
+          sesion.moduloId,
+          now,
+        ),
+      ]);
 
       return res.json({
         hasActiveSession: true,
@@ -350,6 +398,7 @@ export class TurnosAtencionController {
             id: sesion.modulo?.id,
             code: sesion.modulo?.code,
             name: sesion.modulo?.name,
+            floorId,
           },
           services: sesion.serviciosAsignados.map((s) => ({
             id: s.serviceId,
@@ -363,9 +412,7 @@ export class TurnosAtencionController {
               priority: activeTurn.priority,
               status: activeTurn.status,
               callCount: activeTurn.callCount,
-              patient: {
-                name: activeTurn.patient?.name,
-              },
+              patient: TurnoAttentionPanelService.describePatient(activeTurn),
               service: {
                 id: activeTurn.service?.id,
                 name: activeTurn.service?.name,
@@ -374,17 +421,8 @@ export class TurnosAtencionController {
               startedAt: activeTurn.startedAt,
             }
           : null,
-        pendingQueueCount: pendingCount,
-        pendingQueue: pendingTurns.map((turn) => ({
-          ticketCode: turn.ticketCode,
-          patientName: turn.patient?.name,
-          serviceName: turn.service?.name,
-          priority: turn.priority,
-          waitingMinutes: Math.max(
-            0,
-            Math.floor((Date.now() - turn.createdAt.getTime()) / 60000),
-          ),
-        })),
+        ...queue,
+        callHistory,
       });
     } catch (error) {
       next(error);
@@ -424,8 +462,16 @@ export class TurnosAtencionController {
 
       const serviceIds = sesion.serviciosAsignados.map((s) => s.serviceId);
 
-      // ACCIÓN: LLAMAR SIGUIENTE
+      // LLAMAR sin turnoId usa la cola; con turnoId solicita un pendiente específico.
       if (action === "LLAMAR") {
+        if (
+          turnoId !== undefined &&
+          (!Number.isSafeInteger(turnoId) || turnoId <= 0)
+        ) {
+          throw new BadRequestError(
+            "El ID del turno a llamar debe ser un entero positivo",
+          );
+        }
         const claimed = await Turno.getRepository().manager.transaction(
           "READ COMMITTED",
           async (manager) => {
@@ -442,7 +488,9 @@ export class TurnosAtencionController {
               lock: { mode: "pessimistic_write" },
             });
             if (!activeSession) {
-              throw new ConflictError("Tu sesión de atención ya no está activa");
+              throw new ConflictError(
+                "Tu sesión de atención ya no está activa",
+              );
             }
 
             const currentTurn = await manager.findOne(Turno, {
@@ -464,20 +512,34 @@ export class TurnosAtencionController {
             }
 
             const activeModule = await manager.findOne(ModuloAtencion, {
-              where: { id: activeSession.moduloId },
+              where: {
+                id: activeSession.moduloId,
+                headquarterId: activeSession.headquarterId,
+                isActive: true,
+              },
             });
             if (!activeModule) {
-              throw new ConflictError("El módulo de tu sesión ya no está disponible");
+              throw new ConflictError(
+                "El módulo de tu sesión ya no está disponible",
+              );
             }
             const activeServices = await manager.find(SesionAtencionServicio, {
               where: { sesionId: activeSession.id },
               select: ["serviceId"],
             });
-            const activeServiceIds = activeServices.map(({ serviceId }) => serviceId);
+            const activeServiceIds = activeServices.map(
+              ({ serviceId }) => serviceId,
+            );
             const selectedTurn = await TurnoQueueService.getNextInQueue(
               manager,
               activeSession.headquarterId,
               activeServiceIds,
+              await TurnoFloorRoutingService.queueFloorId(
+                activeSession.headquarterId,
+                activeModule.floorId,
+                manager,
+              ),
+              turnoId,
             );
             if (!selectedTurn) return null;
 
@@ -486,7 +548,9 @@ export class TurnosAtencionController {
               relations: ["patient", "service"],
             });
             if (!nextTurn || nextTurn.status !== TurnoStatus.PENDIENTE) {
-              throw new ConflictError("El turno cambió mientras se procesaba el llamado");
+              throw new ConflictError(
+                "El turno cambió mientras se procesaba el llamado",
+              );
             }
 
             TurnoQueueService.validateTransition(nextTurn.status, "LLAMAR");
@@ -496,18 +560,26 @@ export class TurnosAtencionController {
             nextTurn.calledAt = new Date();
             nextTurn.callCount = 1;
             await manager.save(nextTurn);
-            await manager.save(manager.create(TurnoTracking, {
-              turnoId: nextTurn.id,
-              status: TurnoStatus.LLAMADO,
-              moduloId: activeSession.moduloId,
-              userId,
-              notes: notes || "Llamado a ventanilla",
-            }));
+            await manager.save(
+              manager.create(TurnoTracking, {
+                turnoId: nextTurn.id,
+                status: TurnoStatus.LLAMADO,
+                moduloId: activeSession.moduloId,
+                floorId: nextTurn.floorId,
+                userId,
+                notes: notes || "Llamado a ventanilla",
+              }),
+            );
             return nextTurn;
           },
         );
 
         if (!claimed) {
+          if (turnoId !== undefined) {
+            throw new ConflictError(
+              "El turno seleccionado ya no está disponible en tu cola",
+            );
+          }
           return res.json({
             message:
               "No hay turnos pendientes compatibles con los servicios de tu sesión",
@@ -528,12 +600,14 @@ export class TurnosAtencionController {
           serviceName: claimed.service?.name || "",
           callCount: claimed.callCount,
           calledAt: claimed.calledAt ?? new Date(),
+          floorId: claimed.floorId,
         });
 
         // Notificar en tiempo real a los turnos que siguen en espera (avanzó la cola)
         await TurnoSocketService.notificarAvanceCola(
           sesion.headquarterId,
           claimed.serviceId,
+          claimed.floorId,
         );
 
         return res.json({
@@ -610,6 +684,7 @@ export class TurnosAtencionController {
           sesion.moduloId,
           userId,
           `Rellamado número ${turno.callCount}`,
+          turno.floorId,
         );
 
         TurnoSocketService.emitTurnoRellamado(sesion.headquarterId, {
@@ -623,6 +698,7 @@ export class TurnosAtencionController {
           serviceName: turno.service?.name || "",
           callCount: turno.callCount,
           calledAt: turno.calledAt,
+          floorId: turno.floorId,
         });
 
         return res.json({
@@ -641,7 +717,13 @@ export class TurnosAtencionController {
       if (action === "INICIAR") {
         const startedAt = new Date();
         const result = await Turno.update(
-          { id: turno.id, status: TurnoStatus.LLAMADO },
+          {
+            id: turno.id,
+            status: TurnoStatus.LLAMADO,
+            currentUserId: userId,
+            currentModuloId: sesion.moduloId,
+            headquarterId: sesion.headquarterId,
+          },
           { status: nextStatus, startedAt },
         );
         if (result.affected !== 1)
@@ -674,6 +756,7 @@ export class TurnosAtencionController {
           ticketCode: turno.ticketCode,
           status: turno.status,
           headquarterId: sesion.headquarterId,
+          floorId: turno.floorId,
           moduloCode: sesion.modulo?.code,
           moduloName: sesion.modulo?.name,
           updatedAt: new Date(),
@@ -687,6 +770,7 @@ export class TurnosAtencionController {
             ticketCode: turno.ticketCode,
             status: turno.status,
             startedAt: turno.startedAt,
+            patient: TurnoAttentionPanelService.describePatient(turno),
           },
         });
       }
@@ -721,6 +805,7 @@ export class TurnosAtencionController {
           ticketCode: turno.ticketCode,
           status: turno.status,
           headquarterId: sesion.headquarterId,
+          floorId: turno.floorId,
           moduloCode: sesion.modulo?.code,
           moduloName: sesion.modulo?.name,
           updatedAt: new Date(),
@@ -768,6 +853,7 @@ export class TurnosAtencionController {
           ticketCode: turno.ticketCode,
           status: turno.status,
           headquarterId: sesion.headquarterId,
+          floorId: turno.floorId,
           moduloCode: sesion.modulo?.code,
           moduloName: sesion.modulo?.name,
           updatedAt: new Date(),
@@ -796,8 +882,12 @@ export class TurnosAtencionController {
             "El servicio de destino debe ser diferente al servicio actual",
           );
         }
-        const previousServiceId = turno.serviceId;
-        const { destinationService, transferredTurn } = await Turno.getRepository().manager.transaction(
+        const {
+          destinationService,
+          transferredTurn,
+          previousServiceId,
+          previousFloorId,
+        } = await Turno.getRepository().manager.transaction(
           "READ COMMITTED",
           async (manager) => {
             await manager.findOne(Sedes, {
@@ -805,10 +895,15 @@ export class TurnosAtencionController {
               lock: { mode: "pessimistic_write" },
             });
             const assignment = await manager.findOne(TurnoSedeServicio, {
-              where: { headquarterId: turno.headquarterId, serviceId: Number(newServiceId) },
+              where: {
+                headquarterId: turno.headquarterId,
+                serviceId: Number(newServiceId),
+              },
             });
             if (!assignment) {
-              throw new BadRequestError("El servicio de destino no está habilitado para la sede del turno");
+              throw new BadRequestError(
+                "El servicio de destino no está habilitado para la sede del turno",
+              );
             }
 
             const destinationService = await manager.findOne(ServicioAtencion, {
@@ -816,7 +911,9 @@ export class TurnosAtencionController {
               lock: { mode: "pessimistic_read" },
             });
             if (!destinationService) {
-              throw new BadRequestError("El servicio de destino no existe o está inactivo");
+              throw new BadRequestError(
+                "El servicio de destino no existe o está inactivo",
+              );
             }
 
             const transferredTurn = await manager.findOne(Turno, {
@@ -829,30 +926,61 @@ export class TurnosAtencionController {
               lock: { mode: "pessimistic_write" },
             });
             if (!transferredTurn) {
-              throw new ConflictError("El turno ya no está activo en tu sesión");
+              throw new ConflictError(
+                "El turno ya no está activo en tu sesión",
+              );
             }
 
+            const previousServiceId = transferredTurn.serviceId;
+            const previousFloorId = transferredTurn.floorId ?? null;
+            const config = await manager.findOne(TurnoSedeConfig, {
+              where: { headquarterId: turno.headquarterId },
+              select: { isFloorRoutingEnabled: true },
+            });
+            const now = new Date();
+            const floor = config?.isFloorRoutingEnabled
+              ? await TurnoFloorRoutingService.assignFloor(
+                  manager,
+                  assignment,
+                  now,
+                  previousFloorId,
+                )
+              : null;
             transferredTurn.service = destinationService;
             transferredTurn.serviceId = destinationService.id;
+            transferredTurn.floor = floor;
+            transferredTurn.floorId = floor?.id ?? null;
+            transferredTurn.queueEnteredAt = now;
             transferredTurn.status = TurnoStatus.PENDIENTE;
             transferredTurn.currentModuloId = null;
             transferredTurn.currentUserId = null;
             transferredTurn.calledAt = null;
             transferredTurn.startedAt = null;
             await manager.save(transferredTurn);
-            await manager.save(manager.create(TurnoTracking, {
-              turnoId: transferredTurn.id,
-              status: TurnoStatus.TRANSFERIDO,
-              moduloId: sesion.moduloId,
-              userId,
-              notes: notes || `Transferido al servicio ID ${newServiceId}`,
-            }));
-            await manager.save(manager.create(TurnoTracking, {
-              turnoId: transferredTurn.id,
-              status: TurnoStatus.PENDIENTE,
-              notes: `Reingreso a cola en nuevo servicio (${newServiceId})`,
-            }));
-            return { destinationService, transferredTurn };
+            await manager.save(
+              manager.create(TurnoTracking, {
+                turnoId: transferredTurn.id,
+                status: TurnoStatus.TRANSFERIDO,
+                moduloId: sesion.moduloId,
+                floorId: previousFloorId,
+                userId,
+                notes: notes || `Transferido al servicio ID ${newServiceId}`,
+              }),
+            );
+            await manager.save(
+              manager.create(TurnoTracking, {
+                turnoId: transferredTurn.id,
+                status: TurnoStatus.PENDIENTE,
+                floorId: transferredTurn.floorId,
+                notes: `Reingreso a cola en nuevo servicio (${newServiceId})`,
+              }),
+            );
+            return {
+              destinationService,
+              transferredTurn,
+              previousServiceId,
+              previousFloorId,
+            };
           },
         );
         Object.assign(turno, transferredTurn);
@@ -862,27 +990,44 @@ export class TurnosAtencionController {
           ticketToken: turno.ticketToken,
           ticketCode: turno.ticketCode,
           status: turno.status,
+          floor: TurnoFloorRoutingService.describeFloor(turno.floor),
+          service: { id: destinationService.id, name: destinationService.name },
           updatedAt: new Date(),
         });
 
-        // Notificar a la TV que retire el turno llamado
+        // La TV de origen retira el llamado; la de destino lo verá entrar a su cola.
         TurnoSocketService.emitTurnoRetirado(sesion.headquarterId, {
           turnoId: turno.id,
           ticketCode: turno.ticketCode,
           status: turno.status,
           headquarterId: sesion.headquarterId,
+          floorId: previousFloorId,
           moduloCode: sesion.modulo?.code,
           moduloName: sesion.modulo?.name,
           updatedAt: new Date(),
         });
+        TurnoSocketService.emitTurnoActualizado(sesion.headquarterId, {
+          turnoId: turno.id,
+          ticketCode: turno.ticketCode,
+          status: turno.status,
+          headquarterId: sesion.headquarterId,
+          floorId: turno.floorId,
+          updatedAt: new Date(),
+        });
 
         // Recalcular tanto la cola que pierde el turno como aquella que lo recibe.
-        await Promise.all([previousServiceId, destinationService.id].map((serviceId) =>
+        await Promise.all([
           TurnoSocketService.notificarAvanceCola(
             sesion.headquarterId,
-            serviceId,
+            previousServiceId,
+            previousFloorId,
           ),
-        ));
+          TurnoSocketService.notificarAvanceCola(
+            sesion.headquarterId,
+            destinationService.id,
+            turno.floorId,
+          ),
+        ]);
 
         return res.json({
           message: `Turno ${turno.ticketCode} transferido con éxito al nuevo servicio`,
@@ -891,6 +1036,7 @@ export class TurnosAtencionController {
             id: turno.id,
             ticketCode: turno.ticketCode,
             newServiceId: turno.serviceId,
+            floor: TurnoFloorRoutingService.describeFloor(turno.floor),
             status: turno.status,
           },
         });
@@ -928,6 +1074,7 @@ export class TurnosAtencionController {
           ticketCode: turno.ticketCode,
           status: turno.status,
           headquarterId: sesion.headquarterId,
+          floorId: turno.floorId,
           moduloCode: sesion.modulo?.code,
           moduloName: sesion.modulo?.name,
           updatedAt: new Date(),
@@ -936,6 +1083,7 @@ export class TurnosAtencionController {
         await TurnoSocketService.notificarAvanceCola(
           sesion.headquarterId,
           turno.serviceId,
+          turno.floorId,
         );
 
         return res.json({

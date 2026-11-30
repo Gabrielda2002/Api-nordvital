@@ -18,6 +18,9 @@ export class TurnoSedeServicio extends BaseEntity {
   @IsInt({ message: "El ID de servicio debe ser un entero" })
   serviceId: number;
 
+  @Column({ name: "floor_routing_cursor", type: "int", nullable: true })
+  floorRoutingCursor?: number | null;
+
   @CreateDateColumn({ name: "created_at" })
   createdAt: Date;
 

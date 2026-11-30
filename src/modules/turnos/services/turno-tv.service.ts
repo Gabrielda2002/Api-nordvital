@@ -7,11 +7,16 @@ export class TurnoTvService {
     return [first, third ?? second].filter(Boolean).join(" ");
   }
 
+  /**
+   * Historial de llamados de una sede. Con `floorId` se filtra por el piso donde
+   * ocurrió cada llamado, no por el piso actual del turno.
+   */
   static async getRecentCalls(
     headquarterId: number,
     { start, end }: { start: Date; end: Date },
+    floorId?: number | null,
   ) {
-    const calls = await TurnoTracking.createQueryBuilder("tracking")
+    const query = TurnoTracking.createQueryBuilder("tracking")
       .innerJoin("tracking.turno", "turno")
       .leftJoin("tracking.modulo", "modulo")
       .leftJoin("turno.patient", "patient")
@@ -28,14 +33,22 @@ export class TurnoTvService {
       ])
       .where("turno.headquarterId = :headquarterId", { headquarterId })
       .andWhere("tracking.status = :calledStatus", { calledStatus: TurnoStatus.LLAMADO })
-      .andWhere("tracking.createdAt BETWEEN :start AND :end", { start, end })
-      .andWhere((query) => {
-        const latestCall = query.subQuery()
+      .andWhere("tracking.createdAt BETWEEN :start AND :end", { start, end });
+    if (floorId != null) {
+      query.andWhere("tracking.floorId = :floorId", { floorId });
+    }
+    const calls = await query
+      .andWhere((subquery) => {
+        const latestCallQuery = subquery.subQuery()
           .select("recent.id")
           .from(TurnoTracking, "recent")
           .where("recent.turnoId = tracking.turnoId")
           .andWhere("recent.status = :calledStatus")
-          .andWhere("recent.createdAt BETWEEN :start AND :end")
+          .andWhere("recent.createdAt BETWEEN :start AND :end");
+        if (floorId != null) {
+          latestCallQuery.andWhere("recent.floorId = :floorId");
+        }
+        const latestCall = latestCallQuery
           .orderBy("recent.createdAt", "DESC")
           .addOrderBy("recent.id", "DESC")
           .limit(1)

@@ -1,10 +1,18 @@
 import { ModuloAtencion } from "../entities/ModuloAtencion";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
+import { TurnoFloorService } from "../entities/TurnoFloorService";
 import { TurnoQueueService } from "./turno-queue.service";
 
 export class TurnoServiceCoverageService {
-  static async getActiveAssignedServiceIds(headquarterId: number): Promise<number[]> {
+  static async getActiveAssignedServiceIds(headquarterId: number, floorId?: number | null): Promise<number[]> {
+    if (floorId != null) {
+      const offers = await TurnoFloorService.find({
+        where: { headquarterId, floorId, siteService: { service: { status: true } } },
+        select: ["serviceId"],
+      });
+      return offers.map(({ serviceId }) => serviceId);
+    }
     const assignments = await TurnoSedeServicio.find({
       where: { headquarterId },
       relations: ["service"],
@@ -14,18 +22,19 @@ export class TurnoServiceCoverageService {
       .map(({ serviceId }) => serviceId);
   }
 
-  static async hasCompleteCoverage(headquarterId: number): Promise<boolean> {
+  static async hasCompleteCoverage(headquarterId: number, floorId?: number | null): Promise<boolean> {
+    const floorScope = floorId == null ? {} : { floorId };
     const [activeServiceIds, activeModules, activeSessions] = await Promise.all([
-      this.getActiveAssignedServiceIds(headquarterId),
+      this.getActiveAssignedServiceIds(headquarterId, floorId),
       ModuloAtencion.find({
-        where: { headquarterId, isActive: true },
+        where: { headquarterId, isActive: true, ...floorScope },
         select: ["id"],
       }),
       SesionAtencion.find({
         where: {
           headquarterId,
           isActive: true,
-          modulo: { isActive: true },
+          modulo: { isActive: true, ...floorScope },
         },
         relations: ["modulo", "serviciosAsignados"],
       }),
@@ -44,10 +53,11 @@ export class TurnoServiceCoverageService {
   static async getQueueServiceIds(
     headquarterId: number,
     serviceId: number,
+    floorId?: number | null,
   ): Promise<number[]> {
-    if (!(await this.hasCompleteCoverage(headquarterId))) {
+    if (!(await this.hasCompleteCoverage(headquarterId, floorId))) {
       return [serviceId];
     }
-    return this.getActiveAssignedServiceIds(headquarterId);
+    return this.getActiveAssignedServiceIds(headquarterId, floorId);
   }
 }

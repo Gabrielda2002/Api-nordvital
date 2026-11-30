@@ -11,13 +11,16 @@ import { TipoDocumento } from "../../catalog/entities/tipo-documento";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
 import { validateEntity } from "@core/utils/validation-helper";
-import { Between, In } from "typeorm";
+import { Between, In, IsNull } from "typeorm";
 import { config as configEnv } from "@core/config/environment.config";
 import { TurnoDayService } from "../services/turno-day.service";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
 import { TurnoServiceCoverageService } from "../services/turno-service-coverage.service";
 import { TurnoTvService } from "../services/turno-tv.service";
+import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoFloor } from "../entities/TurnoFloor";
+import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
 
 export class TurnosPublicController {
   /**
@@ -49,10 +52,20 @@ export class TurnosPublicController {
           })
         : [];
 
-      const activeDocumentTypes = await TipoDocumento.find({
-        where: { status: true },
-        order: { id: "ASC" },
-      });
+      const [activeDocumentTypes, classifications, openServiceIds] = await Promise.all([
+        TipoDocumento.find({
+          where: { status: true },
+          order: { id: "ASC" },
+        }),
+        TurnoClassification.find({
+          where: { isActive: true },
+          select: { code: true, name: true },
+          order: { id: "ASC" },
+        }),
+        config.isFloorRoutingEnabled
+          ? TurnoFloorRoutingService.getOpenServiceIds(config.headquarterId)
+          : null,
+      ]);
 
       return res.json({
         headquarter: {
@@ -67,7 +80,7 @@ export class TurnosPublicController {
           geoRadiusMeters: config.geoRadiusMeters,
         },
         averageServiceMinutes: config.averageServiceMinutes,
-        services: activeServices.map((s) => ({
+        services: activeServices.filter(({ id }) => !openServiceIds || openServiceIds.has(id)).map((s) => ({
           id: s.id,
           name: s.name,
         })),
@@ -75,6 +88,7 @@ export class TurnosPublicController {
           id: d.id,
           name: d.name,
         })),
+        classifications: classifications.map(({ code, name }) => ({ code, name })),
       });
     } catch (error) {
       next(error);
@@ -171,7 +185,6 @@ export class TurnosPublicController {
       if (!name) throw new BadRequestError("El nombre del paciente es requerido");
       if (!phoneNumber) throw new BadRequestError("El número celular es requerido");
       const resolvedDocTypeId = TurnoIssuanceService.resolveDocumentTypeId(documentTypeId);
-      const resolvedClassification = TurnoIssuanceService.resolveClassification(classification);
 
       // 1. Obtener configuración de sede
       const config = await TurnoSedeConfig.findOne({
@@ -202,7 +215,7 @@ export class TurnosPublicController {
         headquarterId: config.headquarterId,
         serviceId: service.id,
         priority: priority === TurnoPriority.PRIORITARIO ? TurnoPriority.PRIORITARIO : TurnoPriority.GENERAL,
-        classification: resolvedClassification,
+        classification,
         documentNumber: String(documentNumber).trim(),
         documentTypeId: resolvedDocTypeId,
         name: String(name),
@@ -218,24 +231,24 @@ export class TurnosPublicController {
             status: turno.status,
             serviceName: turno.service?.name,
             headquarterName: turno.headquarter?.name,
+            floor: TurnoFloorRoutingService.describeFloor(turno.floor),
           },
         });
       }
 
-      const { start, end } = TurnoDayService.getRange();
       const queueServiceIds = await TurnoServiceCoverageService.getQueueServiceIds(
         config.headquarterId,
         service.id,
+        turno.floorId,
       );
-      const pendingWhere = {
+      const pendingWhere = TurnoQueueService.pendingWhere({
         headquarterId: config.headquarterId,
         serviceId: In(queueServiceIds),
-        status: TurnoStatus.PENDIENTE,
-        createdAt: Between(start, end),
-      };
+        floorId: turno.floorId ?? IsNull(),
+      }, TurnoQueueService.entryTime(turno));
       const pendingTurns = await Turno.find({
         where: pendingWhere,
-        select: ["id", "priority", "createdAt"],
+        select: ["id", "priority", "createdAt", "queueEnteredAt"],
       });
 
       const aheadCount = TurnoQueueService.calculateAheadCount(turno, pendingTurns);
@@ -247,6 +260,7 @@ export class TurnosPublicController {
           isActive: true,
           modulo: {
             isActive: true,
+            ...(turno.floorId == null ? {} : { floorId: turno.floorId }),
           },
           serviciosAsignados: {
             serviceId: Number(serviceId),
@@ -260,16 +274,19 @@ export class TurnosPublicController {
         activeSessionsCount
       );
 
-      await TurnoSocketService.notificarAvanceCola(config.headquarterId, service.id);
+      await TurnoSocketService.notificarAvanceCola(config.headquarterId, service.id, turno.floorId);
 
       return res.status(201).json({
         token: turno.ticketToken,
         ticketCode: turno.ticketCode,
         priority: turno.priority,
         dailyNumber: turno.dailyNumber,
+        classification: turno.classification?.code ?? null,
+        floor: TurnoFloorRoutingService.describeFloor(turno.floor),
         status: turno.status,
         aheadCount,
         estimatedWaitMinutes,
+        queueEnteredAt: TurnoQueueService.entryTime(turno),
         headquarter: {
           id: config.headquarterId,
           name: config.headquarter?.name,
@@ -294,7 +311,7 @@ export class TurnosPublicController {
 
       const turno = await Turno.findOne({
         where: { ticketToken: token },
-        relations: ["headquarter", "service", "patient", "currentModulo", "currentUser", "encuesta"],
+        relations: ["headquarter", "service", "patient", "currentModulo", "currentUser", "encuesta", "classification", "floor"],
       });
 
       if (!turno) {
@@ -305,19 +322,18 @@ export class TurnosPublicController {
       let estimatedWaitMinutes: number | null = 0;
 
       if (turno.status === TurnoStatus.PENDIENTE) {
-        const { start, end } = TurnoDayService.getRange(turno.createdAt);
         const queueServiceIds = await TurnoServiceCoverageService.getQueueServiceIds(
           turno.headquarterId,
           turno.serviceId,
+          turno.floorId,
         );
         const pendingTurns = await Turno.find({
-          where: {
+          where: TurnoQueueService.pendingWhere({
             headquarterId: turno.headquarterId,
             serviceId: In(queueServiceIds),
-            status: TurnoStatus.PENDIENTE,
-            createdAt: Between(start, end),
-          },
-          select: ["id", "priority", "createdAt"],
+            floorId: turno.floorId ?? IsNull(),
+          }, TurnoQueueService.entryTime(turno)),
+          select: ["id", "priority", "createdAt", "queueEnteredAt"],
         });
 
         aheadCount = TurnoQueueService.calculateAheadCount(turno, pendingTurns);
@@ -332,6 +348,7 @@ export class TurnosPublicController {
             isActive: true,
             modulo: {
               isActive: true,
+              ...(turno.floorId == null ? {} : { floorId: turno.floorId }),
             },
             serviciosAsignados: {
               serviceId: turno.serviceId,
@@ -351,7 +368,9 @@ export class TurnosPublicController {
         ticketToken: turno.ticketToken,
         status: turno.status,
         priority: turno.priority,
-        classification: turno.classification,
+        classification: turno.classification?.code ?? null,
+        floor: TurnoFloorRoutingService.describeFloor(turno.floor),
+        queueEnteredAt: TurnoQueueService.entryTime(turno),
         dailyNumber: turno.dailyNumber,
         callCount: turno.callCount,
         headquarter: {
@@ -460,13 +479,14 @@ export class TurnosPublicController {
         ticketCode: turno.ticketCode,
         status: turno.status,
         headquarterId: turno.headquarterId,
+        floorId: turno.floorId,
         moduloCode: turno.currentModulo?.code,
         moduloName: turno.currentModulo?.name,
         updatedAt: new Date(),
       });
 
       // Recalcular posición en cola para los pacientes que siguen esperando
-      await TurnoSocketService.notificarAvanceCola(turno.headquarterId, turno.serviceId);
+      await TurnoSocketService.notificarAvanceCola(turno.headquarterId, turno.serviceId, turno.floorId);
 
       return res.json({
         message: `El turno ${turno.ticketCode} fue cancelado exitosamente`,
@@ -484,6 +504,14 @@ export class TurnosPublicController {
   static async getTvEstado(req: Request, res: Response, next: NextFunction) {
     try {
       const slug = String(req.params.slug);
+      const rawFloorId = req.query?.floorId;
+      if (rawFloorId !== undefined && (typeof rawFloorId !== "string" || !/^\d+$/.test(rawFloorId))) {
+        throw new BadRequestError("El piso de la pantalla debe ser un entero positivo");
+      }
+      const requestedFloorId = rawFloorId === undefined ? null : Number(rawFloorId);
+      if (requestedFloorId !== null && (!Number.isSafeInteger(requestedFloorId) || requestedFloorId <= 0)) {
+        throw new BadRequestError("El piso de la pantalla debe ser un entero positivo");
+      }
 
       const config = await TurnoSedeConfig.findOne({
         where: { slug, isEnabled: true },
@@ -494,10 +522,27 @@ export class TurnosPublicController {
         throw new NotFoundError("Sede no encontrada o no habilitada para turnos");
       }
 
+      let floor: TurnoFloor | null = null;
+      if (config.isFloorRoutingEnabled) {
+        if (requestedFloorId === null) {
+          throw new BadRequestError("Debes indicar el piso de la pantalla con floorId");
+        }
+        floor = await TurnoFloor.findOne({
+          where: { id: requestedFloorId, headquarterId: config.headquarterId },
+        });
+        if (!floor) {
+          throw new NotFoundError("Piso no encontrado para la sede de la pantalla");
+        }
+      } else if (requestedFloorId !== null) {
+        throw new BadRequestError("La sede no está configurada para operar por pisos");
+      }
+
+      const floorScope = floor ? { floorId: floor.id } : {};
       const activeTurns = await Turno.find({
         where: {
           headquarterId: config.headquarterId,
           status: In([TurnoStatus.LLAMADO, TurnoStatus.EN_ATENCION]),
+          ...floorScope,
         },
         relations: { currentModulo: true, currentUser: true, service: true, patient: true },
         select: {
@@ -518,18 +563,19 @@ export class TurnosPublicController {
       const range = TurnoDayService.getRange();
       const [upcomingTurns, recentCalls] = await Promise.all([
         Turno.find({
-          where: {
+          where: TurnoQueueService.pendingWhere({
             headquarterId: config.headquarterId,
-            status: TurnoStatus.PENDIENTE,
-            createdAt: Between(range.start, range.end),
-          },
-          select: ["id", "ticketCode", "priority", "createdAt"],
+            ...floorScope,
+          }),
+          select: ["id", "ticketCode", "priority", "createdAt", "queueEnteredAt"],
         }),
-        TurnoTvService.getRecentCalls(config.headquarterId, range),
+        TurnoTvService.getRecentCalls(config.headquarterId, range, floor?.id ?? null),
       ]);
       // Es una vista cronológica para TV, no un orden global de despacho entre colas.
+      // La antigüedad en destino empieza con la transferencia, no con la emisión.
       upcomingTurns.sort((a, b) =>
-        a.createdAt.getTime() - b.createdAt.getTime() || a.id - b.id,
+        TurnoQueueService.entryTime(a).getTime() - TurnoQueueService.entryTime(b).getTime() ||
+        a.id - b.id,
       );
 
       return res.json({
@@ -538,6 +584,8 @@ export class TurnosPublicController {
           name: config.headquarter?.name,
           slug: config.slug,
         },
+        floor: TurnoFloorRoutingService.describeFloor(floor),
+        tvRoom: TurnoSocketService.getTvRoom(config.headquarterId, floor?.id ?? null),
         activeTurns: activeTurns.map((t) => ({
           turnoId: t.id,
           ticketCode: t.ticketCode,

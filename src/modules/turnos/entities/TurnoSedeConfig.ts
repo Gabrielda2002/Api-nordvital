@@ -43,6 +43,9 @@ export class TurnoSedeConfig extends BaseEntity {
   @IsBoolean()
   isEnabled: boolean;
 
+  @Column({ name: "is_floor_routing_enabled", type: "boolean", default: false })
+  isFloorRoutingEnabled: boolean;
+
   @Column({ name: "average_service_minutes", type: "int", default: 10 })
   @IsOptional()
   @IsInt({ message: "El tiempo promedio debe ser un entero en minutos" })

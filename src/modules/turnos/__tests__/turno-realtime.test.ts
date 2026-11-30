@@ -2,8 +2,11 @@ import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Module } from "node:module";
 import { Request, Response, NextFunction } from "express";
-import { DataSource, EntityManager, FindManyOptions } from "typeorm";
-import { Turno, TurnoClassification, TurnoPriority, TurnoStatus } from "../entities/Turno";
+import { DataSource, EntityManager, FindManyOptions, FindOptionsWhere } from "typeorm";
+import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
+import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoFloor } from "../entities/TurnoFloor";
+import { TurnoFloorService } from "../entities/TurnoFloorService";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
@@ -16,6 +19,7 @@ import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
 import { TurnoQueueService } from "../services/turno-queue.service";
 import { TurnoServiceCoverageService } from "../services/turno-service-coverage.service";
+import { TurnoAttentionPanelService } from "../services/turno-attention-panel.service";
 import { TurnoDayService } from "../services/turno-day.service";
 import { TurnoTvService } from "../services/turno-tv.service";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
@@ -52,6 +56,7 @@ async function runConcurrentTurnCalls(
   sessions: SesionAtencion[],
   turns: Turno[],
   requestedUserIds: number[] = sessions.map(({ userId }) => userId),
+  requestedTurnId?: number,
 ) {
   let transactionQueue = Promise.resolve();
   const manager = {
@@ -96,9 +101,13 @@ async function runConcurrentTurnCalls(
     _manager: EntityManager,
     headquarterId: number,
     serviceIds: number[],
+    floorId: number | null,
+    turnoId?: number,
   ) => turns
     .filter((turn) => turn.headquarterId === headquarterId &&
       serviceIds.includes(turn.serviceId) &&
+      (turn.floorId ?? null) === floorId &&
+      (turnoId === undefined || turn.id === turnoId) &&
       turn.status === TurnoStatus.PENDIENTE)
     .sort(TurnoQueueService.compareQueueOrder)[0] ?? null,
   );
@@ -108,7 +117,7 @@ async function runConcurrentTurnCalls(
   return Promise.all(requestedUserIds.map(async (userId) => {
     const harness = responseHarness();
     await TurnosAtencionController.ejecutarAccion(
-      { user: { id: userId }, body: { action: "LLAMAR" } } as unknown as Request,
+      { user: { id: userId }, body: { action: "LLAMAR", turnoId: requestedTurnId } } as unknown as Request,
       harness.response,
       harness.next,
     );
@@ -126,12 +135,17 @@ describe("Eventos de integración pública", () => {
       return [{ id: 2, name: "Medicina" }];
     });
     t.mock.method(TipoDocumento, "find", async () => []);
+    t.mock.method(TurnoClassification, "find", async (options: { where: object }) => {
+      assert.deepEqual(options.where, { isActive: true });
+      return [{ id: 4, code: "AUTORIZACIONES", name: "Autorizaciones", isActive: true }];
+    });
     const harness = responseHarness();
 
     await TurnosPublicController.getSedeConfig({ params: { slug: "sede" } } as unknown as Request, harness.response, harness.next);
 
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.body.services, [{ id: 2, name: "Medicina" }]);
+    assert.deepEqual(harness.body.classifications, [{ code: "AUTORIZACIONES", name: "Autorizaciones" }]);
   });
 
   it("devuelve una lista pública vacía cuando no hay asignaciones para la sede", async (t) => {
@@ -139,12 +153,31 @@ describe("Eventos de integración pública", () => {
     t.mock.method(TurnoSedeServicio, "find", async () => []);
     t.mock.method(ServicioAtencion, "find", async () => assert.fail("No debe consultar el catálogo global sin asignaciones"));
     t.mock.method(TipoDocumento, "find", async () => []);
+    t.mock.method(TurnoClassification, "find", async () => []);
     const harness = responseHarness();
 
     await TurnosPublicController.getSedeConfig({ params: { slug: "sede" } } as unknown as Request, harness.response, harness.next);
 
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.body.services, []);
+  });
+
+  it("solo ofrece servicios con emisión abierta cuando la sede enruta por piso", async (t) => {
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 7, slug: "torre", isFloorRoutingEnabled: true }));
+    t.mock.method(TurnoSedeServicio, "find", async () => [{ serviceId: 2 }, { serviceId: 8 }]);
+    t.mock.method(ServicioAtencion, "find", async () => [{ id: 2, name: "Consultas" }, { id: 8, name: "Muestras" }]);
+    t.mock.method(TurnoFloorService, "find", async (options: { where: { headquarterId: number } }) => {
+      assert.equal(options.where.headquarterId, 7);
+      return [{ serviceId: 2, opensAt: null, closesAt: null }];
+    });
+    t.mock.method(TipoDocumento, "find", async () => []);
+    t.mock.method(TurnoClassification, "find", async () => []);
+    const harness = responseHarness();
+
+    await TurnosPublicController.getSedeConfig({ params: { slug: "torre" } } as unknown as Request, harness.response, harness.next);
+
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual(harness.body.services, [{ id: 2, name: "Consultas" }]);
   });
 
   it("devuelve hasta cinco próximos por antigüedad sin atribuir orden global de despacho", async (t) => {
@@ -158,8 +191,8 @@ describe("Eventos de integración pública", () => {
       Object.assign(new Turno(), { id: 6, ticketCode: "G-006", priority: TurnoPriority.GENERAL, status: TurnoStatus.PENDIENTE, serviceId: 2, createdAt: now }),
     ];
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 1, slug: "sede", headquarter: { name: "Sede" } }));
-    t.mock.method(Turno, "find", async (options: { where: { status?: unknown } }) =>
-      options.where.status === TurnoStatus.PENDIENTE ? pending : []
+    t.mock.method(Turno, "find", async (options: FindManyOptions<Turno>) =>
+      Array.isArray(options.where) ? pending : []
     );
     t.mock.method(TurnoTvService, "getRecentCalls", async () => []);
     const harness = responseHarness();
@@ -168,6 +201,8 @@ describe("Eventos de integración pública", () => {
     const upcoming = harness.body.upcomingTurns as Array<Record<string, unknown>>;
     assert.deepEqual(upcoming.map(({ ticketCode }) => ticketCode), ["G-001", "G-002", "P-003", "G-004", "G-005"]);
     assert.deepEqual(Object.keys(upcoming[0]).sort(), ["ticketCode", "turnoId"]);
+    assert.equal(harness.body.floor, null);
+    assert.equal(harness.body.tvRoom, "sede_1_tv");
     assert.deepEqual(harness.body.recentCalls, []);
   });
 
@@ -231,6 +266,123 @@ describe("Eventos de integración pública", () => {
     ]);
   });
 
+  it("aísla activos, próximos e historial por el piso de la pantalla", async (t) => {
+    const range = TurnoDayService.getRange(new Date("2026-11-30T15:00:00.000Z"));
+    const floor = { id: 22, code: "2", name: "Piso 2" };
+    const active = Object.assign(new Turno(), {
+      id: 9, ticketCode: "G-009", priority: TurnoPriority.GENERAL, status: TurnoStatus.LLAMADO,
+      calledAt: new Date("2026-11-30T14:00:00Z"), floorId: floor.id,
+      patient: { name: "Ana María López" },
+      currentModulo: { code: "M2", name: "Módulo 2" },
+      currentUser: { name: "Asesor" },
+      service: { name: "Medicina" },
+    });
+    const pending = [
+      Object.assign(new Turno(), { id: 1, ticketCode: "G-001", priority: TurnoPriority.GENERAL, status: TurnoStatus.PENDIENTE, floorId: floor.id, createdAt: new Date("2026-11-30T13:00:00Z") }),
+      Object.assign(new Turno(), { id: 2, ticketCode: "G-002", priority: TurnoPriority.GENERAL, status: TurnoStatus.PENDIENTE, floorId: floor.id, createdAt: new Date("2026-11-30T12:00:00Z"), queueEnteredAt: new Date("2026-11-30T14:30:00Z") }),
+    ];
+    t.mock.method(TurnoDayService, "getRange", () => range);
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({
+      headquarterId: 7, slug: "torre", isFloorRoutingEnabled: true, headquarter: { name: "Torre" },
+    }));
+    t.mock.method(TurnoFloor, "findOne", async (options: { where: { id: number; headquarterId: number } }) => {
+      assert.deepEqual(options.where, { id: floor.id, headquarterId: 7 });
+      return floor;
+    });
+    t.mock.method(Turno, "find", async (options: FindManyOptions<Turno>) => {
+      if (Array.isArray(options.where)) {
+        assert.ok(options.where.every((where) => where.floorId === floor.id));
+        assert.ok(options.where.every((where) => where.status === TurnoStatus.PENDIENTE));
+        return pending;
+      }
+      assert.equal((options.where as Record<string, unknown>).floorId, floor.id);
+      return [active];
+    });
+    const recentCalls = t.mock.method(TurnoTvService, "getRecentCalls",
+      async (headquarterId: number, _range: unknown, floorId: number) => {
+        assert.deepEqual([headquarterId, floorId], [7, floor.id]);
+        return [];
+      });
+    const harness = responseHarness();
+
+    await TurnosPublicController.getTvEstado(
+      { params: { slug: "torre" }, query: { floorId: String(floor.id) } } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual(harness.body.floor, floor);
+    assert.equal(harness.body.tvRoom, "sede_7_floor_22_tv");
+    assert.equal((harness.body.activeTurns as Array<Record<string, unknown>>)[0].patientDisplayName, "Ana López");
+    // La antigüedad del turno transferido cuenta desde su ingreso a la cola del piso.
+    assert.deepEqual(
+      (harness.body.upcomingTurns as Array<Record<string, unknown>>).map(({ ticketCode }) => ticketCode),
+      ["G-001", "G-002"],
+    );
+    assert.equal(recentCalls.mock.callCount(), 1);
+  });
+
+  it("exige el piso de la pantalla cuando la sede opera por pisos", async (t) => {
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({
+      headquarterId: 7, slug: "torre", isFloorRoutingEnabled: true,
+    }));
+    const find = t.mock.method(Turno, "find", async () => assert.fail("No debe consultar turnos sin piso"));
+    const harness = responseHarness();
+
+    await TurnosPublicController.getTvEstado(
+      { params: { slug: "torre" }, query: {} } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.ok(harness.errors[0] instanceof BadRequestError);
+    assert.match((harness.errors[0] as Error).message, /floorId/);
+    assert.equal(find.mock.callCount(), 0);
+  });
+
+  it("rechaza un piso que no pertenece a la sede de la pantalla", async (t) => {
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({
+      headquarterId: 7, slug: "torre", isFloorRoutingEnabled: true,
+    }));
+    t.mock.method(TurnoFloor, "findOne", async () => null);
+    const find = t.mock.method(Turno, "find", async () => assert.fail("No debe consultar turnos de otro piso"));
+    const harness = responseHarness();
+
+    await TurnosPublicController.getTvEstado(
+      { params: { slug: "torre" }, query: { floorId: "99" } } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.ok(harness.errors[0] instanceof NotFoundError);
+    assert.equal(find.mock.callCount(), 0);
+  });
+
+  it("filtra el historial de TV por el piso donde ocurrió cada llamado", async (t) => {
+    const range = TurnoDayService.getRange(new Date("2026-11-30T15:00:00.000Z"));
+    const source = new DataSource({
+      type: "mysql",
+      database: "test",
+      entities: [__dirname + "/../../../**/entities/*{.ts,.js}"],
+    });
+    await source["buildMetadatas"]();
+    const runner = source.createQueryRunner();
+    t.mock.method(TurnoTracking, "createQueryBuilder", (alias: string) =>
+      source.createQueryBuilder(TurnoTracking, alias, runner),
+    );
+    const query = t.mock.method(runner, "query", async (sql: string, parameters: unknown[]) => {
+      assert.match(sql, /`tracking`\.`floor_id` = \?/);
+      assert.match(sql, /`recent`\.`floor_id` = \?/);
+      assert.deepEqual(parameters, [7, TurnoStatus.LLAMADO, range.start, range.end, 22,
+        TurnoStatus.LLAMADO, range.start, range.end, 22]);
+      return { records: [] };
+    });
+
+    assert.deepEqual(await TurnoTvService.getRecentCalls(7, range, 22), []);
+    assert.equal(query.mock.callCount(), 1);
+  });
+
   it("abrevia por primera y tercera palabra y conserva los nombres cortos", () => {
     assert.equal(TurnoTvService.getPatientDisplayName("María José Pérez"), "María Pérez");
     assert.equal(TurnoTvService.getPatientDisplayName("Ana Pérez Gómez"), "Ana Gómez");
@@ -283,7 +435,7 @@ describe("Eventos de integración pública", () => {
     const now = new Date();
     const ticket = Object.assign(new Turno(), {
       id: 2, ticketToken: "ticket", ticketCode: "G-002", priority: TurnoPriority.GENERAL,
-      classification: TurnoClassification.ASIGNACION_CITAS,
+      classification: { code: "ASIGNACION_CITAS" },
       status: TurnoStatus.PENDIENTE, headquarterId: 1, serviceId: 2, createdAt: now,
       callCount: 0, headquarter: { name: "Sede" }, service: { name: "Servicio B" },
       patient: { name: "Paciente", documentNumber: "123456" }, currentModulo: null,
@@ -297,9 +449,8 @@ describe("Eventos de integración pública", () => {
     t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async (_headquarterId: number, _serviceId: number) => {
       return [1, 2];
     });
-    t.mock.method(Turno, "find", async (options: { where: { serviceId?: unknown; priority?: TurnoPriority } }) => {
-      assert.ok(options.where.serviceId);
-      assert.equal(options.where.priority, undefined);
+    t.mock.method(Turno, "find", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.every((where) => where.serviceId && where.priority === undefined));
       return [priorityAhead, ticket];
     });
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ averageServiceMinutes: 10 }));
@@ -311,25 +462,33 @@ describe("Eventos de integración pública", () => {
     assert.deepEqual(harness.errors, []);
     assert.equal(harness.body.aheadCount, 1);
     assert.equal(harness.body.estimatedWaitMinutes, 10);
-    assert.equal(harness.body.classification, TurnoClassification.ASIGNACION_CITAS);
+    assert.equal(harness.body.classification, "ASIGNACION_CITAS");
   });
 
-  it("no publica espera estimada cuando no hay asesor activo para el servicio", async (t) => {
+  it("acota posición y capacidad al piso asignado y no estima sin asesor en ese piso", async (t) => {
+    const floor = { id: 22, code: "2", name: "Piso 2" };
     const ticket = Object.assign(new Turno(), {
       id: 2, ticketToken: "ticket", ticketCode: "P-002", priority: TurnoPriority.PRIORITARIO,
       status: TurnoStatus.PENDIENTE, headquarterId: 1, serviceId: 2, createdAt: new Date(),
+      floorId: floor.id, floor,
       callCount: 0, headquarter: { name: "Sede" }, service: { name: "Servicio" },
       patient: { name: "Paciente", documentNumber: "123456" }, currentModulo: null,
       currentUser: null, encuesta: null,
     });
     t.mock.method(Turno, "findOne", async () => ticket);
-    t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async () => [2]);
-    t.mock.method(Turno, "find", async (options: { where: { priority?: TurnoPriority } }) => {
-      assert.equal(options.where.priority, undefined);
+    t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async (_sede: number, _service: number, floorId: number) => {
+      assert.equal(floorId, floor.id);
+      return [2];
+    });
+    t.mock.method(Turno, "find", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.every((where) => where.floorId === floor.id && where.priority === undefined));
       return [ticket];
     });
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ averageServiceMinutes: 10 }));
-    t.mock.method(SesionAtencion, "count", async () => 0);
+    t.mock.method(SesionAtencion, "count", async (options: { where: { modulo: { floorId: number } } }) => {
+      assert.equal(options.where.modulo.floorId, floor.id);
+      return 0;
+    });
     const harness = responseHarness();
 
     await TurnosPublicController.getTicketEstado({ params: { token: "ticket" } } as unknown as Request, harness.response, harness.next);
@@ -337,6 +496,7 @@ describe("Eventos de integración pública", () => {
     assert.deepEqual(harness.errors, []);
     assert.equal(harness.body.aheadCount, 0);
     assert.equal(harness.body.estimatedWaitMinutes, null);
+    assert.deepEqual(harness.body.floor, floor);
   });
 
   it("recalcula el avance de toda la cola con prioritarios primero y conserva métricas agregadas de sede", async (t) => {
@@ -344,9 +504,9 @@ describe("Eventos de integración pública", () => {
     const earlierGeneral = Object.assign(new Turno(), { id: 1, priority: TurnoPriority.GENERAL, createdAt: new Date(), ticketToken: "general", ticketCode: "G-001", status: TurnoStatus.PENDIENTE });
     const priority = Object.assign(new Turno(), { id: 2, priority: TurnoPriority.PRIORITARIO, createdAt: new Date(), ticketToken: "priority", ticketCode: "P-002", status: TurnoStatus.PENDIENTE });
     t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async (_headquarterId: number, serviceId: number) => [serviceId]);
-    t.mock.method(Turno, "find", async (options: { where: { createdAt?: unknown; priority?: TurnoPriority } }) => {
-      assert.ok(options.where.createdAt);
-      assert.equal(options.where.priority, undefined);
+    t.mock.method(Turno, "find", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.some((where) => where.createdAt));
+      assert.ok(options.where.every((where) => where.priority === undefined));
       return [earlierGeneral, priority];
     });
     t.mock.method(Turno, "count", async () => 2);
@@ -371,6 +531,51 @@ describe("Eventos de integración pública", () => {
     assert.ok(events.every((entry) => entry.payload.pendingCount === 0));
   });
 
+  it("limita el llamado y el rellamado a la sala de TV del piso", () => {
+    events.length = 0;
+    const payload = {
+      turnoId: 1,
+      ticketCode: "G-001",
+      ticketToken: "ticket",
+      priority: TurnoPriority.GENERAL,
+      moduloCode: "M2",
+      moduloName: "Módulo 2",
+      userName: "Asesor",
+      serviceName: "Medicina",
+      callCount: 1,
+      calledAt: new Date(),
+      floorId: 22,
+    };
+
+    TurnoSocketService.emitTurnoLlamado(4, payload);
+    TurnoSocketService.emitTurnoRellamado(4, { ...payload, callCount: 2 });
+
+    assert.ok(events.some((entry) => entry.room === "sede_4" && entry.event === "turno:llamado"));
+    assert.ok(events.some((entry) => entry.room === "ticket_ticket" && entry.event === "ticket:llamado"));
+    assert.ok(events.some((entry) => entry.room === "sede_4_floor_22_tv" && entry.event === "turno:llamado"));
+    assert.ok(events.some((entry) => entry.room === "sede_4_floor_22_tv" && entry.event === "turno:rellamado"));
+    assert.ok(events.every((entry) => entry.room !== "sede_4_tv"));
+  });
+
+  it("publica las métricas de cola solo en la TV del piso", async (t) => {
+    events.length = 0;
+    t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async () => []);
+    const count = t.mock.method(Turno, "count", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.every((where) => where.floorId === 22));
+      return 1;
+    });
+
+    await TurnoSocketService.notificarAvanceCola(4, 2, 22);
+
+    assert.equal(count.mock.callCount(), 2);
+    assert.ok(events.some((entry) =>
+      entry.room === "sede_4_floor_22_tv" &&
+      entry.event === "cola:actualizada" &&
+      entry.payload.floorId === 22 &&
+      entry.payload.pendingCount === 1));
+    assert.ok(events.every((entry) => entry.room !== "sede_4_tv"));
+  });
+
   it("recalcula juntos los servicios con cobertura total y conserva la espera por servicio", async (t) => {
     events.length = 0;
     const now = new Date();
@@ -380,8 +585,8 @@ describe("Eventos de integración pública", () => {
     ];
     t.mock.method(Turno, "count", async () => 2);
     t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async () => [1, 2]);
-    t.mock.method(Turno, "find", async (options: { where: { serviceId?: unknown } }) => {
-      assert.ok(options.where.serviceId, "la cola debe incluir todos los servicios activos");
+    t.mock.method(Turno, "find", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.every((where) => where.serviceId), "la cola debe incluir todos los servicios activos");
       return turns;
     });
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ averageServiceMinutes: 10 }));
@@ -396,6 +601,7 @@ describe("Eventos de integración pública", () => {
 
   it("recalcula todas las colas si una sesión cambia la cobertura entre servicios", async (t) => {
     const refreshed: Array<[number, number]> = [];
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({ isFloorRoutingEnabled: false }));
     t.mock.method(TurnoServiceCoverageService, "getActiveAssignedServiceIds", async () => [1, 2, 3]);
     t.mock.method(TurnoServiceCoverageService, "hasCompleteCoverage", async () => false);
     t.mock.method(TurnoSocketService, "notificarAvanceCola", async (headquarterId: number, serviceId: number) => {
@@ -410,12 +616,12 @@ describe("Eventos de integración pública", () => {
 
   it("la emisión dispara el recálculo después de persistir", async (t) => {
     const calls: string[] = [];
-    const turno = Object.assign(new Turno(), { id: 3, priority: TurnoPriority.GENERAL, status: TurnoStatus.PENDIENTE, ticketToken: "new-ticket", createdAt: new Date() });
+    const turno = Object.assign(new Turno(), { id: 3, priority: TurnoPriority.GENERAL, status: TurnoStatus.PENDIENTE, ticketToken: "new-ticket", createdAt: new Date(), classification: { code: "ASIGNACION_CITAS" } });
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 1, latitude: 7.9, longitude: -72.5, geoRadiusMeters: 150, averageServiceMinutes: 10 }));
     t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async (_headquarterId: number, serviceId: number) => [serviceId]);
     t.mock.method(ServicioAtencion, "findOne", async () => ({ id: 2, name: "Servicio" }));
-    t.mock.method(TurnoIssuanceService, "issue", async (input: { classification: TurnoClassification }) => {
-      assert.equal(input.classification, TurnoClassification.ASIGNACION_CITAS);
+    t.mock.method(TurnoIssuanceService, "issue", async (input: { classification: string }) => {
+      assert.equal(input.classification, " ASIGNACION_CITAS ");
       calls.push("commit");
       return { created: true, turno };
     });
@@ -424,39 +630,43 @@ describe("Eventos de integración pública", () => {
     t.mock.method(TurnoSocketService, "notificarAvanceCola", async () => { calls.push("notify"); });
     const harness = responseHarness();
     await TurnosPublicController.emitirTicket({ body: {
-      slug: "sede", serviceId: 2, classification: "ASIGNACION_CITAS",
+      slug: "sede", serviceId: 2, classification: " ASIGNACION_CITAS ",
       documentNumber: "123456", documentTypeId: 1,
       name: "Paciente", phoneNumber: "3000000000", userLatitude: 7.9, userLongitude: -72.5,
     } } as Request, harness.response, harness.next);
     assert.deepEqual(harness.errors, []);
     assert.equal(harness.status, 201);
     assert.equal(harness.body.token, "new-ticket");
+    assert.equal(harness.body.classification, "ASIGNACION_CITAS");
     assert.deepEqual(calls, ["commit", "notify"]);
   });
 
-  for (const classification of [undefined, null, "", "OTRA"]) {
+  for (const classification of [undefined, null, "", "mal-formado"]) {
     it(`rechaza emisión pública sin clasificación válida (${String(classification)}) antes de guardar`, async (t) => {
-      const issue = t.mock.method(TurnoIssuanceService, "issue", async () => assert.fail("No debe emitir"));
-      t.mock.method(TurnoSedeConfig, "findOne", async () => assert.fail("Debe validar antes de consultar la sede"));
+      const repository = t.mock.method(Turno, "getRepository", () => assert.fail("No debe abrir la transacción"));
+      t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 1, latitude: 7.9, longitude: -72.5, geoRadiusMeters: 150 }));
+      t.mock.method(ServicioAtencion, "findOne", async () => ({ id: 2, name: "Servicio" }));
       const harness = responseHarness();
 
       await TurnosPublicController.emitirTicket({ body: {
         slug: "sede", serviceId: 2, classification, documentNumber: "123456",
-        documentTypeId: 1, name: "Paciente", phoneNumber: "3000000000",
+        documentTypeId: 1, name: "Paciente", phoneNumber: "3000000000", userLatitude: 7.9, userLongitude: -72.5,
       } } as Request, harness.response, harness.next);
 
       assert.ok(harness.errors[0] instanceof BadRequestError);
-      assert.equal(issue.mock.callCount(), 0);
+      assert.equal((harness.errors[0] as Error).message, "La clasificación del trámite es requerida y debe ser válida");
+      assert.equal(repository.mock.callCount(), 0);
     });
   }
 
   for (const affected of [1, 0]) {
-    it(`inicio de atención actualiza TV solo si la transición gana (affected=${affected})`, async (t) => {
+    it(`inicio de atención entrega contacto solo en la respuesta si gana la transición (affected=${affected})`, async (t) => {
       events.length = 0;
       t.mock.method(SesionAtencion, "findOne", async () => ({ headquarterId: 1, moduloId: 2, modulo: { code: "M2", name: "Módulo 2" }, serviciosAsignados: [{ serviceId: 3 }] }));
-      t.mock.method(Turno, "findOne", async () => Object.assign(new Turno(), { id: 3, headquarterId: 1, serviceId: 3, status: TurnoStatus.LLAMADO, ticketCode: "G-003", ticketToken: "ticket" }));
+      const patient = { name: "Paciente", documentNumber: "123456", phoneNumber: "3000000000" };
+      t.mock.method(Turno, "findOne", async () => Object.assign(new Turno(), { id: 3, headquarterId: 1, serviceId: 3, status: TurnoStatus.LLAMADO, ticketCode: "G-003", ticketToken: "ticket", patient }));
       t.mock.method(Turno, "update", async (criteria: unknown) => {
-        assert.deepEqual(criteria, { id: 3, status: TurnoStatus.LLAMADO });
+        assert.deepEqual(criteria, { id: 3, status: TurnoStatus.LLAMADO, currentUserId: 1, currentModuloId: 2, headquarterId: 1 });
         return { affected };
       });
       t.mock.method(TurnoQueueService, "recordTracking", async () => new TurnoTracking());
@@ -464,10 +674,13 @@ describe("Eventos de integración pública", () => {
       await TurnosAtencionController.ejecutarAccion({ user: { id: 1 }, body: { action: "INICIAR", turnoId: 3 } } as unknown as Request, harness.response, harness.next);
       if (affected) {
         assert.deepEqual(harness.errors, []);
+        assert.deepEqual((harness.body.turno as { patient: unknown }).patient, patient);
         assert.ok(events.some((entry) => entry.room === "sede_1_tv" && entry.event === "turno:actualizado" && entry.payload.status === TurnoStatus.EN_ATENCION));
+        assert.doesNotMatch(JSON.stringify(events), /documentNumber|phoneNumber|123456|3000000000/);
       } else {
         assert.ok(harness.errors[0] instanceof ConflictError);
         assert.equal(events.length, 0);
+        assert.equal(harness.body.turno, undefined);
       }
     });
   }
@@ -536,25 +749,31 @@ describe("Eventos de integración pública", () => {
     assert.deepEqual(headquarters, [1]);
   });
 
-  it("devuelve la cola pendiente con prioritarios primero y sin datos sensibles", async (t) => {
+  it("devuelve la cola del piso ordenada y cuenta clasificaciones sin datos sensibles", async (t) => {
     const now = new Date();
+    const classification = { id: 5, code: "AUTORIZACIONES", name: "Autorizaciones" };
     const session = Object.assign(new SesionAtencion(), {
       headquarterId: 4,
-      modulo: { id: 8, code: "M8", name: "Módulo 8" },
+      moduloId: 8,
+      modulo: { id: 8, code: "M8", name: "Módulo 8", floorId: 22 },
       serviciosAsignados: [{ serviceId: 2, service: { name: "Medicina" } }],
     });
     const turns = [
-      Object.assign(new Turno(), { id: 2, ticketToken: "private-2", ticketCode: "G-002", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date(now.getTime() - 120000), patient: { name: "Paciente general", documentNumber: "secret" }, service: { name: "Medicina" } }),
-      Object.assign(new Turno(), { id: 1, ticketToken: "private-1", ticketCode: "P-001", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.PRIORITARIO, createdAt: new Date(now.getTime() - 60000), patient: { name: "Paciente prioritario", documentNumber: "secret" }, service: { name: "Medicina" } }),
+      Object.assign(new Turno(), { id: 2, ticketToken: "private-2", ticketCode: "G-002", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date(now.getTime() - 120000), patient: { name: "Paciente general", documentNumber: "secret" }, service: { name: "Medicina" }, classification }),
+      Object.assign(new Turno(), { id: 1, ticketToken: "private-1", ticketCode: "P-001", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.PRIORITARIO, createdAt: new Date(now.getTime() - 60000), patient: { name: "Paciente prioritario", documentNumber: "secret" }, service: { name: "Medicina" }, classification }),
       Object.assign(new Turno(), { id: 3, ticketToken: "private-3", ticketCode: "G-003", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date(now.getTime() - 30000), patient: { name: "Paciente general dos", documentNumber: "secret" }, service: { name: "Medicina" } }),
     ];
     const expectedCodes = ["P-001", "G-002", "G-003"];
     t.mock.method(SesionAtencion, "findOne", async () => session);
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({ isFloorRoutingEnabled: true }));
+    const callHistory = [{ turnoId: 17, ticketCode: "G-017", callCount: 3, lastCalledAt: now }];
+    t.mock.method(TurnoAttentionPanelService, "getCallHistory", async (headquarterId: number, moduloId: number) => {
+      assert.deepEqual([headquarterId, moduloId], [4, 8]);
+      return callHistory;
+    });
     t.mock.method(Turno, "findOne", async () => null);
-    t.mock.method(Turno, "find", async (options: { where: { headquarterId: number; serviceId: unknown; priority?: unknown } }) => {
-      assert.equal(options.where.headquarterId, 4);
-      assert.ok(options.where.serviceId);
-      assert.equal(options.where.priority, undefined);
+    t.mock.method(Turno, "find", async (options: { where: FindOptionsWhere<Turno>[] }) => {
+      assert.ok(options.where.every((where) => where.headquarterId === 4 && where.floorId === 22 && where.serviceId && where.priority === undefined));
       return turns;
     });
     const harness = responseHarness();
@@ -565,29 +784,95 @@ describe("Eventos de integración pública", () => {
     const queue = harness.body.pendingQueue as Array<Record<string, unknown>>;
     assert.deepEqual(queue.map((item) => item.ticketCode), expectedCodes);
     assert.equal(harness.body.pendingQueueCount, expectedCodes.length);
-    assert.deepEqual(Object.keys(queue[0]).sort(), ["patientName", "priority", "serviceName", "ticketCode", "waitingMinutes"]);
+    assert.deepEqual(Object.keys(queue[0]).sort(), ["classification", "patientName", "priority", "serviceId", "serviceName", "ticketCode", "turnoId", "waitingMinutes"]);
     assert.equal(queue[0].serviceName, "Medicina");
+    assert.deepEqual(harness.body.pendingQueueByClassification, [
+      { classification: { code: "AUTORIZACIONES", name: "Autorizaciones" }, pendingCount: 2 },
+      { classification: null, pendingCount: 1 },
+    ]);
+    assert.deepEqual(harness.body.callHistory, callHistory);
   });
 
-  it("expone solo módulos disponibles y servicios activos como opciones", async (t) => {
+  for (const status of [TurnoStatus.LLAMADO, TurnoStatus.EN_ATENCION]) it(`estado protege contacto según estado ${status}`, async (t) => {
+    const patient = { name: "Paciente", documentNumber: "123456", phoneNumber: "3000000000" };
+    t.mock.method(SesionAtencion, "findOne", async () => ({ headquarterId: 4, moduloId: 8, serviciosAsignados: [] }));
+    t.mock.method(TurnoAttentionPanelService, "getCallHistory", async () => []);
+    t.mock.method(Turno, "findOne", async (options: { where: FindOptionsWhere<Turno> }) => {
+      assert.equal(options.where.currentUserId, 12);
+      assert.equal(options.where.currentModuloId, 8);
+      assert.equal(options.where.headquarterId, 4);
+      return { status, patient };
+    });
+    const harness = responseHarness();
+    await TurnosAtencionController.getEstadoActual({ user: { id: 12 } } as unknown as Request, harness.response, harness.next);
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual((harness.body.activeTurn as { patient: unknown }).patient,
+      status === TurnoStatus.EN_ATENCION ? patient : { name: patient.name });
+  });
+
+  it("agrupa llamados del día por turno y módulo, sin filtrar por colaborador", async (t) => {
+    const source = new DataSource({
+      type: "mysql", database: "test",
+      entities: [__dirname + "/../../../**/entities/*{.ts,.js}"],
+    });
+    await source["buildMetadatas"]();
+    const runner = source.createQueryRunner();
+    const lastCalledAt = new Date("2026-11-30T14:30:00Z");
+    t.mock.method(TurnoTracking, "createQueryBuilder", (alias: string) =>
+      source.createQueryBuilder(TurnoTracking, alias, runner),
+    );
+    const query = t.mock.method(runner, "query", async (sql: string, parameters: unknown[]) => {
+      assert.match(sql, /COUNT\(\*\) AS `callCount`/);
+      assert.match(sql, /MAX\(`tracking`\.`created_at`\) AS `lastCalledAt`/);
+      assert.match(sql, /GROUP BY `tracking`\.`turno_id`, `turno`\.`ticket_code`/);
+      assert.match(sql, /`tracking`\.`modulo_id` = \?/);
+      assert.doesNotMatch(sql, /user_id|patient_id|document_number|phone_number/);
+      assert.deepEqual(parameters, [4, 8, TurnoStatus.LLAMADO,
+        new Date("2026-11-30T05:00:00Z"), new Date("2026-12-01T04:59:59.999Z")]);
+      return { records: [{ turnoId: 17, ticketCode: "G-017", callCount: "3", lastCalledAt }] };
+    });
+    assert.deepEqual(await TurnoAttentionPanelService.getCallHistory(4, 8, lastCalledAt),
+      [{ turnoId: 17, ticketCode: "G-017", callCount: 3, lastCalledAt }]);
+    assert.equal(query.mock.callCount(), 1);
+  });
+
+  it("rechaza un identificador manual inválido sin abrir una transacción", async (t) => {
+    t.mock.method(SesionAtencion, "findOne", async () => ({ serviciosAsignados: [{ serviceId: 2 }] }));
+    const repository = t.mock.method(Turno, "getRepository", () => assert.fail("No debe abrir la transacción"));
+    const harness = responseHarness();
+    await TurnosAtencionController.ejecutarAccion(
+      { user: { id: 12 }, body: { action: "LLAMAR", turnoId: 0 } } as unknown as Request,
+      harness.response, harness.next,
+    );
+    assert.ok(harness.errors[0] instanceof BadRequestError);
+    assert.equal(repository.mock.callCount(), 0);
+  });
+
+  it("expone módulos disponibles, servicios activos y slug público de la sede como opciones", async (t) => {
     t.mock.method(ModuloAtencion, "find", async () => [
       { id: 1, headquarterId: 4, code: "M1", name: "Módulo 1", isActive: true, headquarter: { name: "Sede Norte" } },
-      { id: 2, headquarterId: 4, code: "M2", name: "Módulo 2", isActive: true, headquarter: { name: "Sede Norte" } },
+      { id: 2, headquarterId: 5, code: "M2", name: "Módulo 2", isActive: true, headquarter: { name: "Sede Sur" } },
     ]);
     t.mock.method(ServicioAtencion, "find", async () => [{ id: 8, name: "Medicina", status: true }]);
     t.mock.method(SesionAtencion, "find", async () => [{ userId: 9, moduloId: 2, isActive: true }]);
     t.mock.method(TurnoSedeServicio, "find", async () => [{ headquarterId: 4, serviceId: 8 }]);
+    t.mock.method(TurnoSedeConfig, "find", async () => [{ headquarterId: 4, slug: "sede-norte" }]);
     const harness = responseHarness();
 
     await TurnosAtencionController.getOpcionesSesion({ user: { id: 3 } } as unknown as Request, harness.response, harness.next);
 
     assert.deepEqual(harness.errors, []);
     const modules = harness.body.modules as Array<Record<string, unknown>>;
+    assert.equal(modules[0].headquarterSlug, "sede-norte");
+    assert.equal(modules[1].headquarterSlug, null);
     assert.equal(modules[0].isAvailable, true);
     assert.equal(modules[1].isAvailable, false);
     assert.equal("isPriority" in modules[0], false);
     assert.deepEqual(harness.body.services, [{ id: 8, name: "Medicina" }]);
-    assert.deepEqual(harness.body.servicesByHeadquarter, [{ headquarterId: 4, services: [{ id: 8, name: "Medicina" }] }]);
+    assert.deepEqual(harness.body.servicesByHeadquarter, [
+      { headquarterId: 4, services: [{ id: 8, name: "Medicina" }] },
+      { headquarterId: 5, services: [] },
+    ]);
   });
 
   for (const priority of [TurnoPriority.GENERAL, TurnoPriority.PRIORITARIO]) {
@@ -715,7 +1000,7 @@ describe("Eventos de integración pública", () => {
     assert.equal(turns.filter(({ status }) => status === TurnoStatus.PENDIENTE).length, 1);
   });
 
-  it("serializa llamados de módulos distintos para reclamar turnos diferentes", async (t) => {
+  for (const manual of [false, true]) it(`serializa llamados de módulos distintos (manual=${manual})`, async (t) => {
     const sessions = [
       Object.assign(new SesionAtencion(), {
         id: 9, userId: 12, moduloId: 8, headquarterId: 4, isActive: true,
@@ -729,12 +1014,19 @@ describe("Eventos de integración pública", () => {
       }),
     ];
     const turns = [
-      Object.assign(new Turno(), { id: 41, headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date("2026-11-13T10:00:00Z"), ticketCode: "G-041", ticketToken: "ticket-41" }),
+      Object.assign(new Turno(), { id: 41, headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.PRIORITARIO, createdAt: new Date("2026-11-13T10:00:00Z"), ticketCode: "P-041", ticketToken: "ticket-41" }),
       Object.assign(new Turno(), { id: 42, headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date("2026-11-13T10:01:00Z"), ticketCode: "G-042", ticketToken: "ticket-42" }),
     ];
 
-    const results = await runConcurrentTurnCalls(t, sessions, turns);
+    const results = await runConcurrentTurnCalls(t, sessions, turns, [12, 13], manual ? 42 : undefined);
 
+    if (manual) {
+      assert.deepEqual(results[0].errors, []);
+      assert.ok(results[1].errors[0] instanceof ConflictError);
+      assert.equal(turns[0].status, TurnoStatus.PENDIENTE);
+      assert.equal(turns[1].currentUserId, 12);
+      return;
+    }
     assert.ok(results.every(({ errors }) => errors.length === 0));
     const claimedTurnIds = turns
       .filter(({ status }) => status === TurnoStatus.LLAMADO)
@@ -848,7 +1140,8 @@ describe("Eventos de integración pública", () => {
     assert.equal(turn.status, TurnoStatus.EN_ATENCION);
   });
 
-  it("transfiere el turno actualizando también la relación del servicio cargada", async (t) => {
+  for (const open of [true, false]) it(`transfiere solo si hay una oferta de destino abierta (open=${open})`, async (t) => {
+    events.length = 0;
     t.mock.method(SesionAtencion, "findOne", async () => Object.assign(new SesionAtencion(), {
       headquarterId: 1,
       moduloId: 2,
@@ -857,33 +1150,42 @@ describe("Eventos de integración pública", () => {
     }));
     const sourceService = { id: 3, name: "Medicina" };
     const destinationService = { id: 8, name: "Odontología", status: true };
+    const floor = { id: 5, code: "2", name: "Piso 2" };
+    const createdAt = new Date("2026-11-30T13:00:00Z");
     const turn = Object.assign(new Turno(), {
       id: 6,
       currentUserId: 7,
       headquarterId: 1,
       serviceId: sourceService.id,
       service: sourceService,
+      floorId: 4,
+      createdAt,
       status: TurnoStatus.EN_ATENCION,
       ticketCode: "G-006",
       ticketToken: "token-6",
       priority: TurnoPriority.GENERAL,
     });
+    const writes: object[] = [];
     t.mock.method(Turno, "findOne", async () => turn);
     t.mock.method(Turno, "getRepository", () => ({ manager: { transaction: async (_isolation: string, work: (manager: object) => unknown) => work({
       findOne: async (entity: unknown) => entity === Sedes
         ? { id: 1 }
         : entity === TurnoSedeServicio
-          ? { id: 2 }
+          ? { headquarterId: 1, serviceId: destinationService.id }
           : entity === ServicioAtencion
             ? destinationService
-            : turn,
-      create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
-      save: async (entity: object) => entity,
+            : entity === TurnoSedeConfig ? { isFloorRoutingEnabled: true } : turn,
+       find: async (entity: unknown) => {
+         assert.equal(entity, TurnoFloorService);
+         return open ? [{ ...floor, floorId: floor.id, floor, opensAt: null, closesAt: null }] : [];
+       },
+       create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
+       save: async (entity: object) => { writes.push(entity); return entity; },
     }) } }));
     t.mock.method(TurnoQueueService, "recordTracking", async () => new TurnoTracking());
-    const refreshedQueues: number[] = [];
-    t.mock.method(TurnoSocketService, "notificarAvanceCola", async (_headquarterId: number, serviceId: number) => {
-      refreshedQueues.push(serviceId);
+    const refreshedQueues: Array<[number, number]> = [];
+    t.mock.method(TurnoSocketService, "notificarAvanceCola", async (_headquarterId: number, serviceId: number, floorId: number) => {
+      refreshedQueues.push([serviceId, floorId]);
     });
     t.mock.method(turn, "save", async () => turn);
     const harness = responseHarness();
@@ -893,23 +1195,43 @@ describe("Eventos de integración pública", () => {
       body: { action: "TRANSFERIR", newServiceId: destinationService.id },
     } as unknown as Request, harness.response, harness.next);
 
+    if (!open) {
+      assert.match((harness.errors[0] as Error).message, /no admite ingresos/);
+      assert.equal(turn.serviceId, sourceService.id);
+      assert.equal(turn.floorId, 4);
+      assert.equal(turn.status, TurnoStatus.EN_ATENCION);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(refreshedQueues, []);
+      assert.deepEqual(events, []);
+      return;
+    }
     assert.deepEqual(harness.errors, []);
     assert.equal(turn.serviceId, destinationService.id);
     assert.equal(turn.service, destinationService);
     assert.equal(turn.status, TurnoStatus.PENDIENTE);
+    assert.equal(turn.floorId, floor.id);
+    assert.equal(turn.ticketCode, "G-006");
+    assert.equal(turn.createdAt, createdAt);
+    assert.ok(turn.queueEnteredAt instanceof Date);
+    assert.deepEqual(writes.filter((entry): entry is TurnoTracking => entry instanceof TurnoTracking).map(({ floorId }) => floorId), [4, 5]);
     assert.equal((harness.body.turno as Record<string, unknown>).newServiceId, destinationService.id);
-    assert.deepEqual(refreshedQueues, [sourceService.id, destinationService.id]);
+    assert.deepEqual(events.find(({ room }) => room === "ticket_token-6")?.payload.floor, floor);
+    assert.ok(events.some(({ room, event, payload }) =>
+      room === "sede_1_floor_4_tv" && event === "turno:retirado" && payload.floorId === 4));
+    assert.ok(events.some(({ room, event, payload }) =>
+      room === "sede_1_floor_5_tv" && event === "turno:actualizado" && payload.floorId === 5));
+    assert.deepEqual(refreshedQueues, [[sourceService.id, 4], [destinationService.id, 5]]);
   });
 
   it("cancelar informa retiro a TV y recalcula la cola", async (t) => {
     events.length = 0;
     const queues: string[] = [];
-    t.mock.method(TurnoIssuanceService, "cancel", async () => Object.assign(new Turno(), { id: 3, headquarterId: 1, serviceId: 2, ticketToken: "ticket", ticketCode: "G-003", status: TurnoStatus.CANCELADO }));
+    t.mock.method(TurnoIssuanceService, "cancel", async () => Object.assign(new Turno(), { id: 3, headquarterId: 1, serviceId: 2, ticketToken: "ticket", ticketCode: "G-003", status: TurnoStatus.CANCELADO, floorId: 4 }));
     t.mock.method(TurnoSocketService, "notificarAvanceCola", async (sede: number, service: number) => { queues.push(`${sede}:${service}`); });
     const harness = responseHarness();
     await TurnosPublicController.cancelarTicket({ params: { token: "ticket" }, body: {} } as unknown as Request, harness.response, harness.next);
     assert.deepEqual(harness.errors, []);
-    assert.ok(events.some((entry) => entry.event === "turno:retirado" && entry.room === "sede_1_tv"));
+    assert.ok(events.some((entry) => entry.event === "turno:retirado" && entry.room === "sede_1_floor_4_tv"));
     assert.ok(events.some((entry) => entry.event === "ticket:actualizado" && entry.room === "ticket_ticket"));
     assert.deepEqual(queues, ["1:2"]);
   });

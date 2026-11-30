@@ -7,16 +7,12 @@ import { ModuloAtencion } from "./ModuloAtencion";
 import { Usuarios } from "../../auth/entities/usuarios";
 import { TurnoTracking } from "./TurnoTracking";
 import { TurnoEncuesta } from "./TurnoEncuesta";
+import { TurnoClassification } from "./TurnoClassification";
+import { TurnoFloor } from "./TurnoFloor";
 
 export enum TurnoPriority {
   GENERAL = "GENERAL",
   PRIORITARIO = "PRIORITARIO",
-}
-
-export enum TurnoClassification {
-  ASIGNACION_CITAS = "ASIGNACION_CITAS",
-  CONFIRMACION_CITAS = "CONFIRMACION_CITAS",
-  TRAMITES_ADMINISTRATIVOS = "TRAMITES_ADMINISTRATIVOS",
 }
 
 export enum TurnoStatus {
@@ -74,15 +70,29 @@ export class Turno extends BaseEntity {
   @IsEnum(TurnoPriority)
   priority: TurnoPriority;
 
-  @Column({
-    name: "classification",
-    type: "enum",
-    enum: TurnoClassification,
-    nullable: true,
-  })
+  @Column({ name: "classification_id", type: "int", nullable: true })
   @IsOptional()
-  @IsEnum(TurnoClassification)
+  @IsInt()
+  classificationId?: number | null;
+
+  @ManyToOne(() => TurnoClassification, { nullable: true, onDelete: "RESTRICT" })
+  @JoinColumn({ name: "classification_id" })
   classification?: TurnoClassification | null;
+
+  @Column({ name: "floor_id", type: "int", nullable: true })
+  @IsOptional()
+  @IsInt()
+  floorId?: number | null;
+
+  @ManyToOne(() => TurnoFloor, { nullable: true, onDelete: "RESTRICT" })
+  @JoinColumn([
+    { name: "floor_id", referencedColumnName: "id" },
+    { name: "headquarter_id", referencedColumnName: "headquarterId" },
+  ])
+  floor?: TurnoFloor | null;
+
+  @Column({ name: "queue_entered_at", type: "datetime", precision: 3, nullable: true })
+  queueEnteredAt?: Date | null;
 
   @Column({
     name: "status",

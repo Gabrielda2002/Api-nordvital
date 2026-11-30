@@ -1,11 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { EntityManager, Repository } from "typeorm";
+import { DataSource, EntityManager, QueryRunner, Repository, TableColumn } from "typeorm";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
 import { TurnoDayService } from "../services/turno-day.service";
 import { TurnoGeoService } from "../services/turno-geo.service";
 import { TurnoQueueService } from "../services/turno-queue.service";
-import { Turno, TurnoClassification, TurnoPriority, TurnoStatus } from "../entities/Turno";
+import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
+import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
+import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoFloorService } from "../entities/TurnoFloorService";
+import { TurnoFloor } from "../entities/TurnoFloor";
+import { ModuloAtencion } from "../entities/ModuloAtencion";
+import { SesionAtencion } from "../entities/SesionAtencion";
+import { AddTurnoClassificationCatalog1796069013938 } from "../../../migrations/1796069013938-add-turno-classification-catalog";
+import { AddTurnoFloors1796069068354 } from "../../../migrations/1796069068354-add-turno-floors";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { Pacientes } from "../../patients/entities/pacientes";
@@ -17,9 +25,253 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "@
 
 const input = {
   headquarterId: 1, serviceId: 2, priority: TurnoPriority.GENERAL,
-  classification: TurnoClassification.ASIGNACION_CITAS,
+  classification: "ASIGNACION_CITAS",
   documentNumber: "123456", documentTypeId: 1, name: "Nombre recibido", phoneNumber: "3000000000",
 };
+const activeClassification = { id: 8, code: input.classification, isActive: true };
+
+function floorOffer(floorId: number, opensAt: string | null = null, closesAt: string | null = null) {
+  return { floorId, opensAt, closesAt, floor: { id: floorId, code: String(floorId), name: `Piso ${floorId}` } };
+}
+
+describe("Ingreso a colas por piso", () => {
+  const beforeClosing = new Date("2026-11-30T14:29:59Z");
+  const closing = new Date("2026-11-30T14:30:00Z");
+
+  it("acepta la apertura, excluye la hora de cierre y prefiere el piso actual en transferencias", async () => {
+    const offer = floorOffer(1, "06:00:00", "09:30:00");
+    assert.equal(TurnoFloorRoutingService.isOpen(offer, "05:59:59"), false);
+    assert.equal(TurnoFloorRoutingService.isOpen(offer, "06:00:00"), true);
+
+    const assignment = Object.assign(new TurnoSedeServicio(), { headquarterId: 1, serviceId: 2 });
+    let offers = [offer, floorOffer(2, "09:30:00", "16:00:00")];
+    const manager = { find: async () => offers } as unknown as EntityManager;
+    assert.equal((await TurnoFloorRoutingService.assignFloor(manager, assignment, beforeClosing)).id, 1);
+    assert.equal((await TurnoFloorRoutingService.assignFloor(manager, assignment, closing, 1)).id, 2);
+    offers = [offer];
+    await assert.rejects(TurnoFloorRoutingService.assignFloor(manager, assignment, closing), BadRequestError);
+    offers = [offer, floorOffer(2)];
+    assert.equal((await TurnoFloorRoutingService.assignFloor(manager, assignment, beforeClosing, 1)).id, 1);
+  });
+
+  it("usa carga por módulo activo único en vez de elegir solo por número de pendientes", async () => {
+    const assignment = Object.assign(new TurnoSedeServicio(), { headquarterId: 1, serviceId: 2 });
+    const sessions = [10, 10, 11, 12, 20].map((moduloId) => ({ moduloId, modulo: { floorId: moduloId === 20 ? 2 : 1 } }));
+    const builder = {
+      select: () => builder, addSelect: () => builder, where: () => builder,
+      andWhere: () => builder, groupBy: () => builder,
+      getRawMany: async () => [{ floorId: 1, pending: "6" }, { floorId: 2, pending: "3" }],
+    };
+    const manager = {
+      find: async (entity: unknown) => entity === TurnoFloorService ? [floorOffer(1), floorOffer(2), floorOffer(3)] : sessions,
+      createQueryBuilder: () => builder,
+      update: async (_entity: unknown, _where: unknown, values: unknown) => assert.deepEqual(values, { floorRoutingCursor: 1 }),
+    } as unknown as EntityManager;
+    assert.equal((await TurnoFloorRoutingService.assignFloor(manager, assignment, beforeClosing)).id, 1);
+  });
+
+  it("emite sin módulos activos y alterna empates en solicitudes serializadas de la misma sede", async (t) => {
+    const assignment = Object.assign(new TurnoSedeServicio(), { headquarterId: 1, serviceId: 2 });
+    const entered: Turno[] = [];
+    const builder = {
+      select: () => builder, addSelect: () => builder, where: () => builder,
+      andWhere: () => builder, groupBy: () => builder,
+      getRawMany: async () => [1, 2].map((floorId) => ({
+        floorId, pending: String(entered.filter((turn) => turn.floorId === floorId).length),
+      })),
+    };
+    let siteLocked = false;
+    const manager = {
+      findOne: async (entity: unknown, { lock }: { lock?: { mode: string } }) => {
+        if (entity === Pacientes) return { id: entered.length + 1 };
+        if (entity === TurnoClassification) return activeClassification;
+        if (entity === TurnoSedeConfig) return { isFloorRoutingEnabled: true };
+        if (entity === Sedes) {
+          assert.equal(lock?.mode, "pessimistic_write");
+          siteLocked = true;
+          return { id: 1 };
+        }
+        if (entity === ServicioAtencion) return { id: 2 };
+        if (entity === Turno) return null;
+        assert.fail("Entidad inesperada");
+      },
+      find: async (entity: unknown) => {
+        assert.ok(siteLocked);
+        if (entity === TurnoSedeServicio) return [assignment];
+        if (entity === TurnoFloorService) return [floorOffer(1), floorOffer(2)];
+        assert.equal(entity, SesionAtencion);
+        return [];
+      },
+      createQueryBuilder: () => builder,
+      update: async (_entity: unknown, _where: unknown, { floorRoutingCursor }: { floorRoutingCursor: number }) => {
+        assert.ok(siteLocked);
+        assignment.floorRoutingCursor = floorRoutingCursor;
+      },
+      create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
+      save: async (entity: object) => {
+        if (entity instanceof Turno) {
+          entity.id = entered.length + 1;
+          entered.push(entity);
+        }
+        return entity;
+      },
+    };
+    let gate = Promise.resolve();
+    t.mock.method(Turno, "getRepository", () => ({ manager: {
+      transaction: (_level: string, work: (em: typeof manager) => Promise<unknown>) => {
+        const task = gate.then(async () => {
+          try { return await work(manager); } finally { siteLocked = false; }
+        });
+        gate = task.then(() => undefined);
+        return task;
+      },
+    } }));
+    t.mock.method(TurnoQueueService, "getNextDailyNumber", async () => entered.length + 1);
+    const results = await Promise.all([1, 2, 3, 4].map((number) =>
+      TurnoIssuanceService.issue({ ...input, documentNumber: `12345${number}` }),
+    ));
+    assert.deepEqual(results.map(({ turno }) => turno.floorId), [1, 2, 1, 2]);
+    assert.ok(results.every(({ created, turno }) => created && turno.queueEnteredAt instanceof Date));
+  });
+});
+
+describe("Configuración de catálogo y pisos", () => {
+  it("elimina el enum solo después de verificar el traslado de los códigos históricos", async (t) => {
+    const statements: Array<{ sql: string; parameters?: unknown[] }> = [];
+    const runner = new DataSource({ type: "mysql", database: "test" }).createQueryRunner();
+    runner.enableSqlMemory();
+    t.mock.method(runner, "query", async (sql: string, parameters?: unknown[]) => {
+      statements.push({ sql, parameters });
+      return [];
+    });
+    const dropColumn = t.mock.method(runner, "dropColumn", async (table: string, column: string) => {
+      assert.match(statements[statements.length - 1].sql, /classification IS NOT NULL AND classification_id IS NULL/);
+      assert.equal(table, "turnos");
+      assert.equal(column, "classification");
+    });
+    await new AddTurnoClassificationCatalog1796069013938().up(runner);
+    const [table] = runner.getMemorySql().upQueries;
+    assert.match(table.query, /CREATE TABLE `turno_classifications`/);
+    assert.match(table.query, /UNIQUE INDEX `uq_turno_classification_code` \(`code`\)/);
+    assert.match(table.query, /CHARACTER SET "?ascii"? COLLATE "?ascii_bin"?/i);
+    assert.deepEqual(statements[1].parameters, [
+      "ASIGNACION_CITAS", "Asignación de citas", "CONFIRMACION_CITAS", "Confirmación de citas",
+      "TRAMITES_ADMINISTRATIVOS", "Trámites administrativos", "AUTORIZACIONES", "Autorizaciones",
+      "CITA_NO_PROGRAMADA", "Cita no programada",
+    ]);
+    assert.match(statements[3].sql, /SET t\.classification_id = c\.id WHERE t\.classification IS NOT NULL/);
+    assert.match(statements[4].sql, /classification IS NOT NULL AND classification_id IS NULL/);
+    assert.equal(dropColumn.mock.callCount(), 1);
+  });
+
+  it("conserva el enum si quedan clasificaciones históricas sin trasladar", async (t) => {
+    const runner = new DataSource({ type: "mysql", database: "test" }).createQueryRunner();
+    runner.enableSqlMemory();
+    t.mock.method(runner, "query", async (sql: string) =>
+      sql.includes("classification_id IS NULL") ? [{ id: 1 }] : [],
+    );
+    const dropColumn = t.mock.method(runner, "dropColumn", async () => {});
+    await assert.rejects(new AddTurnoClassificationCatalog1796069013938().up(runner), /No se completó/);
+    assert.equal(dropColumn.mock.callCount(), 0);
+  });
+
+  it("recrea y rellena el enum antes de retirar la llave foránea al revertir", async () => {
+    const calls: string[] = [];
+    const runner = {
+      query: async (sql: string) => { calls.push(sql); return []; },
+      addColumn: async (table: string, column: TableColumn) => {
+        assert.equal(table, "turnos");
+        assert.equal(column.name, "classification");
+        assert.equal(column.type, "enum");
+        assert.equal(column.isNullable, true);
+        assert.deepEqual(column.enum, ["ASIGNACION_CITAS", "CONFIRMACION_CITAS", "TRAMITES_ADMINISTRATIVOS"]);
+        calls.push("addColumn");
+      },
+      dropTable: async (table: string) => { calls.push(table); },
+    } as unknown as QueryRunner;
+    await new AddTurnoClassificationCatalog1796069013938().down(runner);
+    assert.equal(calls[1], "addColumn");
+    assert.match(calls[2], /SET t\.classification = c\.code/);
+    assert.match(calls[3], /DROP COLUMN classification_id/);
+    assert.equal(calls[4], "turno_classifications");
+  });
+
+  it("bloquea la reversión si hay pisos configurados o clasificaciones no representables", async () => {
+    for (const migration of [new AddTurnoClassificationCatalog1796069013938(), new AddTurnoFloors1796069068354()]) {
+      const statements: string[] = [];
+      const runner = { query: async (sql: string) => {
+        statements.push(sql);
+        return [{ id: 1 }];
+      } } as unknown as QueryRunner;
+      await assert.rejects(migration.down(runner), /No se puede/);
+      assert.equal(statements.length, 1);
+      assert.match(statements[0], /^SELECT/);
+    }
+  });
+
+  it("vincula pisos, turnos, módulos y ofertas sin permitir relaciones entre sedes", async (t) => {
+    const source = new DataSource({
+      type: "mysql", database: "test",
+      entities: [__dirname + "/../../../**/entities/*{.ts,.js}"],
+    });
+    await source["buildMetadatas"]();
+    const turnMetadata = source.getMetadata(Turno);
+    const classificationColumns = turnMetadata.columns.filter(({ databaseName }) => databaseName.startsWith("classification"));
+    assert.deepEqual(classificationColumns.map(({ databaseName }) => databaseName), ["classification_id"]);
+    assert.equal(turnMetadata.findRelationWithPropertyPath("classification")?.joinColumns[0], classificationColumns[0]);
+    for (const target of [Turno, ModuloAtencion, TurnoFloorService]) {
+      const foreignKeys = source.getMetadata(target).foreignKeys;
+      const floorKey = foreignKeys.find((key) => key.referencedEntityMetadata.target === TurnoFloor);
+      assert.deepEqual(floorKey?.columnNames, ["floor_id", "headquarter_id"]);
+      assert.deepEqual(floorKey?.referencedColumnNames, ["id", "headquarter_id"]);
+    }
+    const offerKey = source.getMetadata(TurnoFloorService).foreignKeys.find(
+      (key) => key.referencedEntityMetadata.target === TurnoSedeServicio,
+    );
+    assert.deepEqual(offerKey?.columnNames, ["headquarter_id", "service_id"]);
+
+    const statements: string[] = [];
+    const runner = source.createQueryRunner();
+    runner.enableSqlMemory();
+    t.mock.method(runner, "query", async (sql: string) => { statements.push(sql); });
+    await new AddTurnoFloors1796069068354().up(runner);
+    const [floors, offers] = runner.getMemorySql().upQueries;
+    assert.match(floors.query, /UNIQUE INDEX `uq_turno_floors_id_site` \(`id`, `headquarter_id`\)/);
+    assert.match(offers.query, /REFERENCES `site_services` \(`headquarter_id`, `service_id`\)/);
+    assert.match(offers.query, /REFERENCES `turno_floors` \(`id`, `headquarter_id`\)/);
+    assert.match(statements[0], /opens_at IS NULL AND closes_at IS NULL/);
+    assert.match(statements[0], /opens_at < closes_at/);
+    assert.match(statements[1], /floor_id INT NULL/);
+    assert.match(statements[2], /floor_id INT NULL/);
+  });
+
+  it("genera el SQL MySQL de llamado con piso y antigüedad de la cola", async (t) => {
+    const source = new DataSource({
+      type: "mysql", database: "test",
+      entities: [__dirname + "/../../../**/entities/*{.ts,.js}"],
+    });
+    await source["buildMetadatas"]();
+    const runner = source.createQueryRunner();
+    Object.defineProperty(runner, "isTransactionActive", { value: true });
+    const statements: Array<{ sql: string; parameters: unknown[] }> = [];
+    t.mock.method(runner, "query", async (sql: string, parameters: unknown[]) => {
+      assert.match(sql, /`turno`\.`floor_id` = \?/);
+      assert.match(sql, /COALESCE\(`turno`\.`queue_entered_at`, `turno`\.`created_at`\) BETWEEN \? AND \?/);
+      assert.match(sql, /`turno`\.`headquarter_id` = \?.+`turno`\.`service_id` IN \(\?\).+`turno`\.`status` = \?/);
+      assert.match(sql, /FOR UPDATE$/);
+      statements.push({ sql, parameters });
+      return { records: [] };
+    });
+    assert.equal(await TurnoQueueService.getNextInQueue(runner.manager, 7, [2], 22), null);
+    assert.equal(await TurnoQueueService.getNextInQueue(runner.manager, 7, [2], 22, 71), null);
+    assert.equal(statements.length, 2);
+    assert.match(statements[0].sql, /ORDER BY .+COALESCE\(`turno`\.`queue_entered_at`, `turno`\.`created_at`\) ASC/);
+    assert.equal(statements[0].parameters[statements[0].parameters.length - 1], 22);
+    assert.match(statements[1].sql, /AND `turno`\.`id` = \?/);
+    assert.doesNotMatch(statements[1].sql, /ORDER BY/);
+    assert.deepEqual(statements[1].parameters.slice(-2), [22, 71]);
+  });
+});
 
 describe("Integración pública de turnos", () => {
   it("mantiene el mismo día operativo aunque el proceso esté en otra zona", () => {
@@ -37,21 +289,24 @@ describe("Integración pública de turnos", () => {
     }
   });
 
-  it("exige una clasificación de trámite válida", () => {
-    for (const value of Object.values(TurnoClassification)) {
-      assert.equal(TurnoIssuanceService.resolveClassification(value), value);
+  it("rechaza un formato inválido antes de abrir la transacción", async (t) => {
+    const repository = t.mock.method(Turno, "getRepository", () => assert.fail("No debe abrir la transacción"));
+    for (const value of [undefined, null, "", "asignacion_citas", 3, ["ASIGNACION_CITAS"]]) {
+      await assert.rejects(TurnoIssuanceService.issue({ ...input, classification: value }), BadRequestError);
     }
-    for (const value of [undefined, null, "", "OTRA", "asignacion_citas", 3, ["ASIGNACION_CITAS"]]) {
-      assert.throws(() => TurnoIssuanceService.resolveClassification(value), BadRequestError);
-    }
+    assert.equal(repository.mock.callCount(), 0);
   });
 
-  for (const classification of Object.values(TurnoClassification)) {
+  for (const classification of ["ASIGNACION_CITAS", "AUTORIZACIONES", "CITA_NO_PROGRAMADA", "CODIGO_FUTURO"]) {
     it(`persiste la clasificación ${classification} en el turno emitido`, async (t) => {
       const saved: object[] = [];
       const patient = Object.assign(new Pacientes(), { id: 7, documentNumber: "123456", documentTypeId: 1 });
       const manager = {
-        findOne: async (entity: unknown) => {
+        findOne: async (entity: unknown, options: { where: object }) => {
+          if (entity === TurnoClassification) {
+            assert.deepEqual(options.where, { code: classification, isActive: true });
+            return { ...activeClassification, code: classification };
+          }
           if (entity === Pacientes) return patient;
           if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
           if (entity === Sedes) return { id: input.headquarterId };
@@ -74,15 +329,33 @@ describe("Integración pública de turnos", () => {
 
       const result = await TurnoIssuanceService.issue({
         ...input,
-        classification,
+        classification: `  ${classification} `,
       });
 
-      assert.equal(result.turno.classification, classification);
+      assert.equal(result.turno.classification?.code, classification);
       const turno = saved.find((entity): entity is Turno => entity instanceof Turno);
       assert.ok(turno);
-      assert.equal(turno.classification, classification);
+      assert.equal(turno.classificationId, activeClassification.id);
     });
   }
+
+  it("rechaza una clasificación inexistente o inactiva antes de consultar o escribir pacientes", async (t) => {
+    const manager = {
+      findOne: async (entity: unknown, options: { where: object }) => {
+        assert.equal(entity, TurnoClassification);
+        assert.deepEqual(options.where, { code: "NO_DISPONIBLE", isActive: true });
+        return null;
+      },
+      save: async () => assert.fail("No debe escribir"),
+    };
+    t.mock.method(Turno, "getRepository", () => ({ manager: {
+      transaction: async (_level: string, work: (em: typeof manager) => unknown) => work(manager),
+    } }));
+    await assert.rejects(
+      TurnoIssuanceService.issue({ ...input, classification: "NO_DISPONIBLE" }),
+      { message: "La clasificación del trámite no existe o está inactiva" },
+    );
+  });
 
   const target = { latitude: 7.9, longitude: -72.5, geoRadiusMeters: 150 };
   it("permite omitir ubicación únicamente con flag explícito en desarrollo", () => {
@@ -119,6 +392,7 @@ describe("Integración pública de turnos", () => {
       let acquired = false;
       const manager = {
         findOne: async (entity: unknown, options: { where: Record<string, unknown>; lock?: { mode: string } }) => {
+          if (entity === TurnoClassification) return activeClassification;
           if (entity === Pacientes) {
             assert.deepEqual(options.where, { documentNumber: "123456", documentTypeId: 1 });
             assert.equal(options.lock?.mode, "pessimistic_write");
@@ -187,6 +461,7 @@ describe("Integración pública de turnos", () => {
     let patientLookups = 0;
     const manager = {
       findOne: async (entity: unknown, options: { where: Record<string, unknown>; lock?: { mode: string } }) => {
+        if (entity === TurnoClassification) return activeClassification;
         if (entity === Pacientes) {
           patientLookups++;
           assert.deepEqual(options.where, { documentNumber: input.documentNumber, documentTypeId: 2 });
@@ -237,7 +512,8 @@ describe("Integración pública de turnos", () => {
   ]) {
     it(`rechaza datos mínimos inválidos sin guardar: ${JSON.stringify(invalid)}`, async (t) => {
       const manager = {
-        findOne: async (entity: unknown) => entity === TipoDocumento ? { id: 1 } : null,
+        findOne: async (entity: unknown) =>
+          entity === TurnoClassification ? activeClassification : entity === TipoDocumento ? { id: 1 } : null,
         create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
         save: async () => assert.fail("No debe guardar datos inválidos"),
       } as unknown as EntityManager;
@@ -249,7 +525,9 @@ describe("Integración pública de turnos", () => {
   }
 
   it("rechaza un tipo documental inactivo antes de registrar un paciente", async (t) => {
-    const manager = { findOne: async () => null } as unknown as EntityManager;
+    const manager = { findOne: async (entity: unknown) =>
+      entity === TurnoClassification ? activeClassification : null,
+    } as unknown as EntityManager;
     t.mock.method(Turno, "getRepository", () => ({ manager: {
       transaction: async (_level: string, work: (em: EntityManager) => unknown) => work(manager),
     } } as unknown as Repository<Turno>));
@@ -260,6 +538,7 @@ describe("Integración pública de turnos", () => {
     const patient = Object.assign(new Pacientes(), { id: 7, documentNumber: "123456", documentTypeId: 1 });
     const manager = {
       findOne: async (entity: unknown) => {
+        if (entity === TurnoClassification) return activeClassification;
         if (entity === Pacientes) return patient;
         if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
         if (entity === Sedes) return { id: input.headquarterId };
@@ -284,6 +563,7 @@ describe("Integración pública de turnos", () => {
     const patient = Object.assign(new Pacientes(), { id: 7, documentNumber: "123456", documentTypeId: 1 });
     const manager = {
       findOne: async (entity: unknown) => {
+        if (entity === TurnoClassification) return activeClassification;
         if (entity === Pacientes) return patient;
         if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
         if (entity === Sedes) return { id: input.headquarterId };
@@ -308,6 +588,7 @@ describe("Integración pública de turnos", () => {
     let range: { _value: Date[] } | undefined;
       const manager = {
         findOne: async (entity: unknown, options: { where: { createdAt?: { _value: Date[] } } }) => {
+          if (entity === TurnoClassification) return activeClassification;
           if (entity === Pacientes) return { id: 4 };
           if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
           if (entity === Sedes) return { id: input.headquarterId };

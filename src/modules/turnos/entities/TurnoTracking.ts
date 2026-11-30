@@ -24,6 +24,9 @@ export class TurnoTracking extends BaseEntity {
   @IsInt()
   moduloId?: number | null;
 
+  @Column({ name: "floor_id", type: "int", nullable: true })
+  floorId?: number | null;
+
   @Column({ name: "user_id", type: "int", nullable: true })
   @IsOptional()
   @IsInt()

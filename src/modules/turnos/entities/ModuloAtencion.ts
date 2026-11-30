@@ -1,6 +1,7 @@
 import { BaseEntity, Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
 import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, Length } from "class-validator";
 import { Sedes } from "../../catalog/entities/sedes";
+import { TurnoFloor } from "./TurnoFloor";
 
 @Entity("turnos_modulos")
 export class ModuloAtencion extends BaseEntity {
@@ -11,6 +12,18 @@ export class ModuloAtencion extends BaseEntity {
   @IsNotEmpty({ message: "La sede es requerida" })
   @IsInt({ message: "El ID de sede debe ser un entero" })
   headquarterId: number;
+
+  @Column({ name: "floor_id", type: "int", nullable: true })
+  @IsOptional()
+  @IsInt()
+  floorId?: number | null;
+
+  @ManyToOne(() => TurnoFloor, { nullable: true, onDelete: "RESTRICT" })
+  @JoinColumn([
+    { name: "floor_id", referencedColumnName: "id" },
+    { name: "headquarter_id", referencedColumnName: "headquarterId" },
+  ])
+  floor?: TurnoFloor | null;
 
   @Column({ name: "code", type: "varchar", length: 20 })
   @IsNotEmpty({ message: "El código del módulo es requerido" })

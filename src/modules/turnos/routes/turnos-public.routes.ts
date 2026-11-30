@@ -17,7 +17,7 @@ const router = Router();
  *           type: string
  *     responses:
  *       200:
- *         description: Configuración de sede, servicios activos asignados a esa sede (vacío si no hay asignaciones) y documentTypes activos
+ *         description: Configuración de sede, servicios activos asignados, documentTypes activos y classifications activas (code, name). Si la sede enruta por piso, solo incluye servicios con al menos un piso abierto para emisión.
  *       404:
  *         description: Sede no encontrada o no habilitada
  */
@@ -69,7 +69,8 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  *                 type: integer
  *               classification:
  *                 type: string
- *                 enum: [ASIGNACION_CITAS, CONFIRMACION_CITAS, TRAMITES_ADMINISTRATIVOS]
+ *                 description: Código de una clasificación activa devuelta en la configuración pública.
+ *                 example: ASIGNACION_CITAS
  *               documentNumber:
  *                 type: string
  *               documentTypeId:
@@ -95,11 +96,11 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  *                 description: Solo true con NODE_ENV=development; se rechaza en otros entornos
  *     responses:
  *       201:
- *         description: Ticket emitido con su clasificación; aheadCount y estimatedWaitMinutes consideran la cola de la sede, con prioritarios primero. estimatedWaitMinutes es null si no hay asesor activo para el servicio.
+ *         description: Ticket emitido con su clasificación, queueEnteredAt y floor (id, code, name; null sin enrutamiento). La posición y estimación consideran la cola del piso asignado si aplica; estimatedWaitMinutes es null sin asesor activo para ese servicio.
  *       403:
  *         description: Ubicación fuera del radio permitido u omisión solicitada fuera de desarrollo
  *       400:
- *         description: Sede sin servicios configurados o servicio no asignado a la sede
+ *         description: Sede sin servicios configurados, servicio no asignado o emisión cerrada en todos los pisos para ese servicio
  *       409:
  *         description: Paciente con turno activo del día en cualquier sede o servicio; incluye activeTicket recuperable
  */
@@ -119,7 +120,7 @@ router.post("/ticket", TurnosPublicController.emitirTicket);
  *           type: string
  *     responses:
  *       200:
- *         description: Posición en la cola de la sede con prioritarios primero y cobertura de servicios; estimatedWaitMinutes es null si no hay asesor activo para el servicio.
+ *         description: Posición en la cola vigente con prioritarios primero. Incluye floor (id, code, name; null sin enrutamiento) y queueEnteredAt, que cambia al transferir sin cambiar createdAt ni el código.
  *       404:
  *         description: Ticket no encontrado
  */
@@ -196,7 +197,13 @@ router.post("/ticket/:token/cancelar", TurnosPublicController.cancelarTicket);
  * @swagger
  * /turnos/tv/{slug}/estado:
  *   get:
- *     summary: Obtener turnos activos, próximos y llamados recientes para la pantalla de sala (TV)
+ *     summary: Obtener turnos activos, próximos y llamados recientes de una pantalla de sala (TV)
+ *     description: >-
+ *       En sedes con enrutamiento por piso, `floorId` es obligatorio y todo el estado se limita a ese piso.
+ *       Los activos y próximos usan el piso vigente del turno; el historial usa el piso donde ocurrió cada llamado,
+ *       por lo que una transferencia conserva los llamados anteriores en la pantalla de origen.
+ *       La TV debe unirse a `tvRoom` para recibir `turno:llamado`, `turno:rellamado`, `turno:retirado`,
+ *       `turno:actualizado` y `cola:actualizada` solo de su piso.
  *     tags: [Turnos - Público]
  *     parameters:
  *       - in: path
@@ -204,14 +211,35 @@ router.post("/ticket/:token/cancelar", TurnosPublicController.cancelarTicket);
  *         required: true
  *         schema:
  *           type: string
+ *       - in: query
+ *         name: floorId
+ *         required: false
+ *         description: Piso de la pantalla. Obligatorio cuando la sede tiene enrutamiento por piso; debe pertenecer a la sede.
+ *         schema:
+ *           type: integer
+ *           minimum: 1
  *     responses:
  *       200:
- *         description: Turnos llamados/en atención, hasta cinco próximos pendientes en orden cronológico de visualización e historial reciente.
+ *         description: Turnos llamados/en atención, hasta cinco próximos pendientes en orden de ingreso a la cola e historial reciente del piso.
  *         content:
  *           application/json:
  *             schema:
  *               type: object
  *               properties:
+ *                 floor:
+ *                   type: object
+ *                   nullable: true
+ *                   description: Piso de la pantalla; `null` en sedes sin enrutamiento por piso.
+ *                   properties:
+ *                     id:
+ *                       type: integer
+ *                     code:
+ *                       type: string
+ *                     name:
+ *                       type: string
+ *                 tvRoom:
+ *                   type: string
+ *                   description: Sala Socket.IO a la que debe suscribirse esta pantalla, por ejemplo `sede_7_floor_22_tv`.
  *                 activeTurns:
  *                   type: array
  *                   items:
@@ -223,7 +251,7 @@ router.post("/ticket/:token/cancelar", TurnosPublicController.cancelarTicket);
  *                 recentCalls:
  *                   type: array
  *                   maxItems: 5
- *                   description: Últimos turnos distintos llamados hoy (America/Bogota) en la sede, del más reciente al más antiguo. Un rellamado actualiza la entrada. Vacío si no hubo llamados.
+ *                   description: Últimos turnos distintos llamados hoy (America/Bogota) en el piso de la pantalla, del más reciente al más antiguo. Un rellamado actualiza la entrada. Vacío si no hubo llamados.
  *                   items:
  *                     type: object
  *                     required: [ticketCode, patientDisplayName, moduloCode, moduloName, calledAt]
@@ -243,8 +271,10 @@ router.post("/ticket/:token/cancelar", TurnosPublicController.cancelarTicket);
  *                         type: string
  *                         format: date-time
  *                         description: Fecha y hora del último llamado. La TV calcula el tiempo transcurrido.
+ *       400:
+ *         description: Falta el piso de la pantalla, el identificador no es válido o la sede no opera por pisos
  *       404:
- *         description: Sede no encontrada o no habilitada
+ *         description: Sede no encontrada o no habilitada, o piso ajeno a la sede
  */
 router.get("/tv/:slug/estado", TurnosPublicController.getTvEstado);
 
