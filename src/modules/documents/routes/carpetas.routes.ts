@@ -1,7 +1,7 @@
-﻿import { Router } from "express";
+import { Router } from "express";
 import { authorizeRoles } from "@core/middlewares/authorize-roles.middleware";
 import { authenticate } from "@core/middlewares/authenticate.middleware";
-import { createFolder, deleteFolder, downloadFolder, getAllFolders, getFolderById, getSgcFoldersFiles, moveFolder, updateFolder } from "../controllers/carpeta.controller";
+import { createFolder, deleteFolder, downloadFolder, getAllFolders, getFolderById, getSgcFoldersFiles, searchSgcItems, moveFolder, updateFolder } from "../controllers/carpeta.controller";
 import { validarId } from "@core/middlewares/validate-type-id.middleware";
 import { getDepartmentUser } from "@core/middlewares/get-department-user.middleware";
 import { ROLE_IDS, ROLE_GROUPS } from "@core/constants/roles";
@@ -203,6 +203,29 @@ router.delete('/carpetas/:id',authenticate , authorizeRoles(ROLE_GROUPS.DOCUMENT
  *       404:
  *         description: Carpeta no encontrada
  */
+/**
+ * @swagger
+ * /sistema-calidad/search:
+ *   get:
+ *     summary: Busca carpetas y archivos en las secciones autorizadas del sistema de calidad
+ *     tags: [Carpetas]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: q
+ *         required: true
+ *         schema:
+ *           type: string
+ *           minLength: 2
+ *         description: Texto de búsqueda por nombre de carpeta o archivo
+ *     responses:
+ *       200:
+ *         description: Resultados de búsqueda con rutas y breadcrumbs
+ *       400:
+ *         description: El término de búsqueda no cumple la longitud mínima
+ */
+router.get('/sistema-calidad/search', authenticate, authorizeRoles(ROLE_GROUPS.ALL), getDepartmentUser, searchSgcItems);
 router.get('/sistema-calidad' , authenticate , authorizeRoles(ROLE_GROUPS.ALL), getDepartmentUser, getSgcFoldersFiles);
 router.get('/sistema-calidad/:id' , authenticate , authorizeRoles(ROLE_GROUPS.ALL), getDepartmentUser, getSgcFoldersFiles);
 

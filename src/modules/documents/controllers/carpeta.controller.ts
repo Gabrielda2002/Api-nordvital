@@ -7,8 +7,9 @@ import { ZipArchive, ArchiverError } from "archiver";
 import { Archivos } from "../entities/archivos";
 import { IsNull, QueryRunner } from "typeorm";
 import { AppDataSource } from "@core/db/conexion";
-import { NotFoundError, ConflictError, InternalServerError } from "@core/utils/custom-errors";
+import { NotFoundError, ConflictError, InternalServerError, BadRequestError } from "@core/utils/custom-errors";
 import { validateEntity } from "@core/utils/validation-helper";
+import { SgcSearchService } from "../services/sgc-search.service";
 
 export async function getAllFolders(
   req: Request,
@@ -391,7 +392,27 @@ export async function getSgcFoldersFiles(
   }
 }
 
-// mueve una carpeta a una nueva ubicacion
+export async function searchSgcItems(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const rawQuery = req.query.q;
+    if (typeof rawQuery !== "string" || rawQuery.trim().length < 2) {
+      throw new BadRequestError("El parámetro q debe contener al menos dos caracteres.");
+    }
+
+    const results = await SgcSearchService.search(rawQuery.trim(), {
+      departmentUserId: req.departmentUserId,
+      hasGlobalAccess: req.hasGlobalFolderAccess === true,
+    });
+    return res.status(200).json(results);
+  } catch (error) {
+    next(error);
+  }
+}
+// Move a folder to a new location
 export async function moveFolder(
   req: Request,
   res: Response,
