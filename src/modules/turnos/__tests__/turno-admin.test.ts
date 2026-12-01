@@ -2,7 +2,7 @@ import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Module } from "node:module";
 import { NextFunction, Request, Response } from "express";
-import { EntityManager, Repository } from "typeorm";
+import { Between, EntityManager, Repository } from "typeorm";
 import { ModuloAtencion } from "../entities/ModuloAtencion";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
@@ -10,6 +10,7 @@ import { Sedes } from "../../catalog/entities/sedes";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
 import { TurnoSiteServiceService } from "../services/turno-site-service.service";
 import { TurnoServiceCatalogService } from "../services/turno-service-catalog.service";
+import { TurnoDayService } from "../services/turno-day.service";
 import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
 import { Turno, TurnoStatus } from "../entities/Turno";
 
@@ -103,7 +104,8 @@ describe("Catálogo administrativo de servicios de turnos", () => {
 
   function mockCatalogTransaction(
     t: TestContext,
-    blockedBy?: typeof SesionAtencionServicio | typeof Turno,
+    activeSession = false,
+    unresolvedTurnCreatedAt?: Date,
   ) {
     const service = Object.assign(new ServicioAtencion(), { id: 7, name: "Medicina", status: true });
     const manager = {
@@ -115,13 +117,17 @@ describe("Catálogo administrativo de servicios de turnos", () => {
       exists: async (entity: unknown, { where }: { where: Record<string, unknown> }) => {
         assert.equal(where.serviceId, 7);
         assert.equal("headquarterId" in where, false);
-        if (entity === SesionAtencionServicio) assert.deepEqual(where.sesion, { isActive: true });
-        if (entity === Turno) {
-          assert.deepEqual((where.status as { value: TurnoStatus[] }).value, [
-            TurnoStatus.PENDIENTE, TurnoStatus.LLAMADO, TurnoStatus.EN_ATENCION,
-          ]);
+        if (entity === SesionAtencionServicio) {
+          assert.deepEqual(where.sesion, { isActive: true });
+          return activeSession;
         }
-        return entity === blockedBy;
+        assert.equal(entity, Turno);
+        assert.deepEqual((where.status as { value: TurnoStatus[] }).value, [
+          TurnoStatus.PENDIENTE, TurnoStatus.LLAMADO, TurnoStatus.EN_ATENCION,
+        ]);
+        const { start, end } = TurnoDayService.getRange();
+        assert.deepEqual(where.createdAt, Between(start, end));
+        return !!unresolvedTurnCreatedAt && unresolvedTurnCreatedAt >= start && unresolvedTurnCreatedAt <= end;
       },
       save: async (item: ServicioAtencion) => item,
     };
@@ -140,12 +146,22 @@ describe("Catálogo administrativo de servicios de turnos", () => {
     assert.equal((await TurnoServiceCatalogService.update(7, updated.name, "1")).status, true);
   });
 
-  for (const blocker of [SesionAtencionServicio, Turno] as const) {
-    it(`rechaza la desactivación si hay registros de ${blocker.name} sin resolver`, async (t) => {
-      const service = mockCatalogTransaction(t, blocker);
+  for (const [label, session, date] of [
+    ["una sesión activa", true, undefined],
+    ["un turno sin resolver del día operativo", false, new Date("2026-11-30T05:00:00Z")],
+  ] as const) {
+    it(`rechaza la desactivación si hay ${label}`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-30T05:01:00Z") });
+      const service = mockCatalogTransaction(t, session, date);
       await assert.rejects(() => TurnoServiceCatalogService.update(7, "Otro nombre", false), ConflictError);
       assert.equal(service.status, true);
       assert.equal(service.name, "Medicina");
     });
   }
+
+  it("permite desactivar con un turno sin resolver del día anterior", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-30T05:01:00Z") });
+    mockCatalogTransaction(t, false, new Date("2026-11-30T04:59:59Z"));
+    assert.equal((await TurnoServiceCatalogService.update(7, "Medicina", false)).status, false);
+  });
 });

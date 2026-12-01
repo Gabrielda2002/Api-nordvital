@@ -1,11 +1,11 @@
-import { EntityManager, In } from "typeorm";
+import { Between, In } from "typeorm";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
 import { Sedes } from "../../catalog/entities/sedes";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Turno, TurnoStatus } from "../entities/Turno";
 import { SesionAtencion } from "../entities/SesionAtencion";
-import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
+import { TurnoDayService } from "./turno-day.service";
 
 const UNRESOLVED_STATUSES = [
   TurnoStatus.PENDIENTE,
@@ -60,9 +60,9 @@ export class TurnoSiteServiceService {
       }
 
       const requestedIds = new Set(normalizedIds);
-      const removedIds = currentAssignments
-        .map(({ serviceId }) => serviceId)
-        .filter((serviceId) => !requestedIds.has(serviceId));
+      const currentIds = new Set(currentAssignments.map(({ serviceId }) => serviceId));
+      const removedIds = [...currentIds].filter((serviceId) => !requestedIds.has(serviceId));
+      const addedIds = normalizedIds.filter((serviceId) => !currentIds.has(serviceId));
 
       if (removedIds.length > 0) {
         const activeSessions = await manager.find(SesionAtencion, {
@@ -76,22 +76,26 @@ export class TurnoSiteServiceService {
           throw new ConflictError("No se puede retirar un servicio utilizado por una sesión activa");
         }
 
+        const { start, end } = TurnoDayService.getRange();
         const unresolvedTurn = await manager.findOne(Turno, {
           where: {
             headquarterId,
             serviceId: In(removedIds),
             status: In(UNRESOLVED_STATUSES),
+            createdAt: Between(start, end),
           },
           select: ["id"],
         });
         if (unresolvedTurn) {
-          throw new ConflictError("No se puede retirar un servicio que tiene turnos sin resolver");
+          throw new ConflictError("No se puede retirar un servicio que tiene turnos sin resolver del día");
         }
+
+        // Deleting an assignment cascades to its floor offers.
+        await manager.delete(TurnoSedeServicio, { headquarterId, serviceId: In(removedIds) });
       }
 
-      await manager.delete(TurnoSedeServicio, { headquarterId });
-      if (normalizedIds.length > 0) {
-        await manager.save(TurnoSedeServicio, normalizedIds.map((serviceId) => ({ headquarterId, serviceId })));
+      if (addedIds.length > 0) {
+        await manager.insert(TurnoSedeServicio, addedIds.map((serviceId) => ({ headquarterId, serviceId })));
       }
 
       return {

@@ -1,4 +1,4 @@
-import { EntityManager, In, MoreThanOrEqual } from "typeorm";
+import { Between, EntityManager, In } from "typeorm";
 import {
   BadRequestError,
   ConflictError,
@@ -7,6 +7,7 @@ import {
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
 import { Turno, TurnoStatus } from "../entities/Turno";
+import { TurnoDayService } from "./turno-day.service";
 import Logger from "@core/utils/logger-wrapper";
 
 function validateName(value: unknown): string {
@@ -35,8 +36,7 @@ async function assertCanDeactivate(
       "No se puede desactivar un servicio utilizado por una sesión activa",
     );
   }
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const { start, end } = TurnoDayService.getRange();
 
   const unresolvedTurn = await manager.exists(Turno, {
     where: {
@@ -46,13 +46,13 @@ async function assertCanDeactivate(
         TurnoStatus.LLAMADO,
         TurnoStatus.EN_ATENCION,
       ]),
-      createdAt: MoreThanOrEqual(today),
+      createdAt: Between(start, end),
     },
   });
 
   if (unresolvedTurn) {
     throw new ConflictError(
-      "No se puede desactivar un servicio que tiene turnos sin resolver",
+      "No se puede desactivar un servicio que tiene turnos sin resolver del día",
     );
   }
 }

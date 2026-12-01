@@ -75,7 +75,7 @@ router.post("/servicios", administrador, TurnosAdminController.createServicio);
  *       200:
  *         description: Servicio actualizado
  *       409:
- *         description: El servicio tiene sesiones activas o turnos sin resolver
+ *         description: El servicio tiene sesiones activas o turnos sin resolver del día operativo
  */
 router.put("/servicios/:id", administrador, TurnosAdminController.updateServicio);
 
@@ -108,11 +108,22 @@ router.get("/sedes-config", TurnosAdminController.getSedesConfig);
  *           schema:
  *             type: object
  *             required: [headquarterId, slug, latitude, longitude]
+ *             properties:
+ *               headquarterId: { type: integer }
+ *               slug: { type: string }
+ *               latitude: { type: number }
+ *               longitude: { type: number }
+ *               geoRadiusMeters: { type: integer }
+ *               isEnabled: { type: boolean }
+ *               isFloorRoutingEnabled: { type: boolean }
+ *               averageServiceMinutes: { type: integer }
  *     responses:
  *       201:
  *         description: Configuración guardada con éxito
+ *       409:
+ *         description: No se puede cambiar el modo de enrutamiento con turnos sin resolver del día operativo
  */
-router.post("/sedes-config", TurnosAdminController.saveSedeConfig);
+router.post("/sedes-config", administrador, TurnosAdminController.saveSedeConfig);
 
 /**
  * @swagger
@@ -168,9 +179,238 @@ router.get("/sedes/:headquarterId/servicios", TurnosAdminController.getServicios
  *       400:
  *         description: Servicios inválidos, duplicados o inactivos
  *       409:
- *         description: Un servicio retirado tiene sesiones activas o turnos sin resolver
+ *         description: Un servicio retirado tiene sesiones activas o turnos sin resolver del día operativo
  */
-router.put("/sedes/:headquarterId/servicios", TurnosAdminController.saveServiciosSede);
+router.put("/sedes/:headquarterId/servicios", administrador, TurnosAdminController.saveServiciosSede);
+
+/**
+ * @swagger
+ * /turnos/admin/pisos:
+ *   get:
+ *     summary: Listar los pisos de una sede
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: headquarterId
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Pisos de la sede ordenados por código
+ *       404:
+ *         description: Sede no encontrada
+ *   post:
+ *     summary: Crear un piso en una sede
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [headquarterId, code, name]
+ *             properties:
+ *               headquarterId: { type: integer }
+ *               code: { type: string, maxLength: 20 }
+ *               name: { type: string, maxLength: 100 }
+ *     responses:
+ *       201:
+ *         description: Piso creado
+ *       409:
+ *         description: El código ya existe en la sede
+ */
+router.get("/pisos", TurnosAdminController.getPisos);
+router.post("/pisos", administrador, TurnosAdminController.createPiso);
+
+/**
+ * @swagger
+ * /turnos/admin/pisos/{id}:
+ *   put:
+ *     summary: Editar el código o nombre de un piso
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               code: { type: string, maxLength: 20 }
+ *               name: { type: string, maxLength: 100 }
+ *     responses:
+ *       200:
+ *         description: Piso actualizado
+ *       400:
+ *         description: Intento de cambiar la sede del piso
+ *       409:
+ *         description: El código ya existe en la sede
+ *   delete:
+ *     summary: Eliminar un piso sin ofertas, módulos ni turnos
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Piso eliminado
+ *       409:
+ *         description: El piso tiene ofertas, módulos o turnos asociados
+ */
+router.put("/pisos/:id", administrador, TurnosAdminController.updatePiso);
+router.delete("/pisos/:id", administrador, TurnosAdminController.deletePiso);
+
+/**
+ * @swagger
+ * /turnos/admin/pisos/{id}/servicios:
+ *   get:
+ *     summary: Listar los servicios y franjas ofrecidos en un piso
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Servicios del piso con apertura y cierre en HH:mm o null
+ *       404:
+ *         description: Piso no encontrado
+ *   put:
+ *     summary: Reemplazar el conjunto de servicios y franjas de un piso
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [services]
+ *             properties:
+ *               services:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [serviceId]
+ *                   properties:
+ *                     serviceId: { type: integer }
+ *                     opensAt: { type: string, nullable: true, example: "08:00" }
+ *                     closesAt: { type: string, nullable: true, example: "17:00" }
+ *     responses:
+ *       200:
+ *         description: Servicios del piso reemplazados
+ *       400:
+ *         description: Servicio inactivo, no asignado a la sede, duplicado o franja inválida
+ *       409:
+ *         description: El retiro afecta turnos sin resolver del día operativo o sesiones activas
+ */
+router.get("/pisos/:id/servicios", TurnosAdminController.getPisoServicios);
+router.put("/pisos/:id/servicios", administrador, TurnosAdminController.savePisoServicios);
+
+/**
+ * @swagger
+ * /turnos/admin/clasificaciones:
+ *   get:
+ *     summary: Listar el catálogo de clasificaciones, incluidas las inactivas
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Clasificaciones ordenadas por ID
+ *   post:
+ *     summary: Crear una clasificación de turno
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [code, name]
+ *             properties:
+ *               code: { type: string, maxLength: 64, example: "ASIGNACION_CITAS" }
+ *               name: { type: string, maxLength: 100 }
+ *               isActive: { type: boolean, default: true }
+ *     responses:
+ *       201:
+ *         description: Clasificación creada
+ *       409:
+ *         description: El código ya existe
+ */
+router.get("/clasificaciones", TurnosAdminController.listClasificaciones);
+router.post("/clasificaciones", administrador, TurnosAdminController.createClasificacion);
+
+/**
+ * @swagger
+ * /turnos/admin/clasificaciones/{id}:
+ *   put:
+ *     summary: Editar el nombre o estado de una clasificación
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               name: { type: string, maxLength: 100 }
+ *               isActive: { type: boolean }
+ *     responses:
+ *       200:
+ *         description: Clasificación actualizada
+ *       400:
+ *         description: Intento de cambiar el código
+ *   delete:
+ *     summary: Eliminar una clasificación sin turnos
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Clasificación eliminada
+ *       409:
+ *         description: La clasificación está usada por turnos
+ */
+router.put("/clasificaciones/:id", administrador, TurnosAdminController.updateClasificacion);
+router.delete("/clasificaciones/:id", administrador, TurnosAdminController.deleteClasificacion);
 
 /**
  * @swagger
@@ -209,6 +449,9 @@ router.get("/modulos", TurnosAdminController.getModulos);
  *             properties:
  *               headquarterId:
  *                 type: integer
+ *               floorId:
+ *                 type: integer
+ *                 nullable: true
  *               code:
  *                 type: string
  *               name:
@@ -218,8 +461,10 @@ router.get("/modulos", TurnosAdminController.getModulos);
  *     responses:
  *       201:
  *         description: Módulo creado con éxito
+ *       404:
+ *         description: Piso no encontrado en la sede
  */
-router.post("/modulos", TurnosAdminController.createModulo);
+router.post("/modulos", administrador, TurnosAdminController.createModulo);
 
 /**
  * @swagger
@@ -238,6 +483,9 @@ router.post("/modulos", TurnosAdminController.createModulo);
  *             properties:
  *               isActive:
  *                 type: boolean
+ *               floorId:
+ *                 type: integer
+ *                 nullable: true
  *               code:
  *                 type: string
  *               name:
@@ -254,7 +502,7 @@ router.post("/modulos", TurnosAdminController.createModulo);
  *       409:
  *         description: El módulo tiene una sesión activa
  */
-router.put("/modulos/:id", TurnosAdminController.updateModulo);
+router.put("/modulos/:id", administrador, TurnosAdminController.updateModulo);
 
 /**
  * @swagger

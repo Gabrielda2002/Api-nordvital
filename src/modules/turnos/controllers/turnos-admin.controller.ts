@@ -9,11 +9,10 @@ import { startOfDay, endOfDay, parseISO } from "date-fns";
 import { TurnoSiteServiceService } from "../services/turno-site-service.service";
 import { Sedes } from "../../catalog/entities/sedes";
 import { TurnoServiceCatalogService } from "../services/turno-service-catalog.service";
-
-async function notificarCambioSesiones(headquarterId: number): Promise<void> {
-  const { TurnoSocketService } = await import("../services/turno-socket.service");
-  await TurnoSocketService.notificarCambioSesiones(headquarterId);
-}
+  import { TurnoFloorAdminService } from "../services/turno-floor-admin.service";
+import { TurnoClassificationAdminService } from "../services/turno-classification-admin.service";
+import { parseBooleanFlag } from "@core/utils/boolean-helper";
+import { TurnoSocketService } from "../services/turno-socket.service";
 
 export class TurnosAdminController {
   static async listServicios(_req: Request, res: Response, next: NextFunction) {
@@ -65,7 +64,7 @@ export class TurnosAdminController {
         throw new BadRequestError("El ID de sede no es válido");
       }
       const result = await TurnoSiteServiceService.replaceAssignment(headquarterId, req.body.serviceIds);
-      await notificarCambioSesiones(headquarterId);
+      await TurnoSocketService.notificarCambioSesiones(headquarterId);
       return res.json({ message: "Servicios de sede actualizados con éxito", ...result });
     } catch (error) {
       next(error);
@@ -92,6 +91,7 @@ export class TurnosAdminController {
           longitude: Number(c.longitude),
           geoRadiusMeters: c.geoRadiusMeters,
           isEnabled: c.isEnabled,
+          isFloorRoutingEnabled: c.isFloorRoutingEnabled,
           averageServiceMinutes: c.averageServiceMinutes,
           updatedAt: c.updatedAt,
         }))
@@ -113,6 +113,7 @@ export class TurnosAdminController {
         longitude,
         geoRadiusMeters = 150,
         isEnabled = true,
+        isFloorRoutingEnabled,
         averageServiceMinutes = 10,
       } = req.body;
 
@@ -122,13 +123,27 @@ export class TurnosAdminController {
         throw new BadRequestError("La latitud y longitud son requeridas");
       }
 
+      const parsedHeadquarterId = Number(headquarterId);
+      if (!Number.isInteger(parsedHeadquarterId) || parsedHeadquarterId <= 0) {
+        throw new BadRequestError("El ID de sede no es válido");
+      }
+
       let config = await TurnoSedeConfig.findOne({
-        where: { headquarterId: Number(headquarterId) },
+        where: { headquarterId: parsedHeadquarterId },
       });
+
+      const nextFloorRoutingEnabled =
+        isFloorRoutingEnabled === undefined
+          ? config?.isFloorRoutingEnabled ?? false
+          : parseBooleanFlag(isFloorRoutingEnabled);
+      await TurnoFloorAdminService.assertCanChangeRoutingMode(
+        parsedHeadquarterId,
+        nextFloorRoutingEnabled,
+      );
 
       if (!config) {
         config = new TurnoSedeConfig();
-        config.headquarterId = Number(headquarterId);
+        config.headquarterId = parsedHeadquarterId;
       }
 
       config.slug = String(slug).trim().toLowerCase();
@@ -136,11 +151,12 @@ export class TurnosAdminController {
       config.longitude = Number(longitude);
       config.geoRadiusMeters = Number(geoRadiusMeters);
       config.isEnabled = Boolean(isEnabled);
+      config.isFloorRoutingEnabled = nextFloorRoutingEnabled;
       config.averageServiceMinutes = Number(averageServiceMinutes);
 
       await validateEntity(config);
       await config.save();
-      await notificarCambioSesiones(config.headquarterId);
+      await TurnoSocketService.notificarCambioSesiones(config.headquarterId);
 
       return res.status(201).json({
         message: "Configuración de sede guardada con éxito",
@@ -176,6 +192,7 @@ export class TurnosAdminController {
           headquarterName: m.headquarter?.name,
           code: m.code,
           name: m.name,
+          floorId: m.floorId ?? null,
           isActive: m.isActive,
         }))
       );
@@ -189,21 +206,32 @@ export class TurnosAdminController {
    */
   static async createModulo(req: Request, res: Response, next: NextFunction) {
     try {
-      const { headquarterId, code, name, isActive = true } = req.body;
+      const { headquarterId, floorId, code, name, isActive = true } = req.body;
 
       if (!headquarterId) throw new BadRequestError("La sede es requerida");
       if (!code) throw new BadRequestError("El código de ventanilla es requerido");
       if (!name) throw new BadRequestError("El nombre de ventanilla es requerido");
 
+      const parsedHeadquarterId = Number(headquarterId);
+      if (!Number.isInteger(parsedHeadquarterId) || parsedHeadquarterId <= 0) {
+        throw new BadRequestError("El ID de sede no es válido");
+      }
+
+      const floor = await TurnoFloorAdminService.assertModuleFloor(
+        parsedHeadquarterId,
+        floorId,
+      );
+
       const modulo = new ModuloAtencion();
-      modulo.headquarterId = Number(headquarterId);
+      modulo.headquarterId = parsedHeadquarterId;
+      modulo.floorId = floor?.id ?? null;
       modulo.code = String(code).trim().toUpperCase();
       modulo.name = String(name).trim();
       modulo.isActive = Boolean(isActive);
 
       await validateEntity(modulo);
       await modulo.save();
-      await notificarCambioSesiones(modulo.headquarterId);
+      await TurnoSocketService.notificarCambioSesiones(modulo.headquarterId);
 
       return res.status(201).json({
         message: "Módulo creado con éxito",
@@ -220,10 +248,26 @@ export class TurnosAdminController {
   static async updateModulo(req: Request, res: Response, next: NextFunction) {
     try {
       const id = Number(req.params.id);
-      const { code, name, isActive } = req.body;
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new BadRequestError("El ID del módulo no es válido");
+      }
+
+      const { code, name, isActive, floorId } = req.body;
 
       const existingModulo = await ModuloAtencion.findOne({ where: { id } });
       if (!existingModulo) throw new NotFoundError("Módulo no encontrado");
+
+      const targetFloor =
+        floorId === undefined
+          ? undefined
+          : await TurnoFloorAdminService.assertModuleFloor(
+              existingModulo.headquarterId,
+              floorId,
+              {
+                moduloId: id,
+                currentFloorId: existingModulo.floorId ?? null,
+              },
+            );
 
       const modulo = await ModuloAtencion.getRepository().manager.transaction("READ COMMITTED", async (manager) => {
         await manager.findOne(Sedes, {
@@ -239,16 +283,168 @@ export class TurnosAdminController {
         if (code) currentModulo.code = String(code).trim().toUpperCase();
         if (name) currentModulo.name = String(name).trim();
         if (isActive !== undefined) currentModulo.isActive = Boolean(isActive);
+        if (targetFloor !== undefined) {
+          currentModulo.floorId = targetFloor?.id ?? null;
+        }
 
         await validateEntity(currentModulo);
         return manager.save(currentModulo);
       });
-      await notificarCambioSesiones(modulo.headquarterId);
+      await TurnoSocketService.notificarCambioSesiones(modulo.headquarterId);
 
       return res.json({
         message: "Módulo actualizado con éxito",
         modulo,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Lista los pisos de una sede.
+   */
+  static async getPisos(req: Request, res: Response, next: NextFunction) {
+    try {
+      return res.json(
+        await TurnoFloorAdminService.listFloors(req.query.headquarterId),
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Crea un piso dentro de una sede.
+   */
+  static async createPiso(req: Request, res: Response, next: NextFunction) {
+    try {
+      const piso = await TurnoFloorAdminService.createFloor(req.body);
+      await TurnoSocketService.notificarCambioSesiones(piso.headquarterId);
+
+      return res.status(201).json({
+        message: "Piso creado con éxito",
+        piso,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Actualiza el código o nombre de un piso.
+   */
+  static async updatePiso(req: Request, res: Response, next: NextFunction) {
+    try {
+      const piso = await TurnoFloorAdminService.updateFloor(
+        req.params.id,
+        req.body,
+      );
+      await TurnoSocketService.notificarCambioSesiones(piso.headquarterId);
+
+      return res.json({
+        message: "Piso actualizado con éxito",
+        piso,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Elimina un piso sin ofertas, módulos ni turnos asociados.
+   */
+  static async deletePiso(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await TurnoFloorAdminService.deleteFloor(req.params.id);
+      await TurnoSocketService.notificarCambioSesiones(result.headquarterId);
+
+      return res.json({ message: "Piso eliminado con éxito" });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Lista los servicios ofrecidos en un piso con sus franjas.
+   */
+  static async getPisoServicios(req: Request, res: Response, next: NextFunction) {
+    try {
+      return res.json(
+        await TurnoFloorAdminService.getFloorServices(req.params.id),
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Reemplaza el conjunto de servicios y franjas de un piso.
+   */
+  static async savePisoServicios(req: Request, res: Response, next: NextFunction) {
+    try {
+      const result = await TurnoFloorAdminService.replaceFloorServices(
+        req.params.id,
+        req.body?.services,
+      );
+      await TurnoSocketService.notificarCambioSesiones(result.headquarterId);
+
+      return res.json({
+        message: "Servicios del piso actualizados con éxito",
+        ...result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Lista el catálogo completo de clasificaciones, incluidas las inactivas.
+   */
+  static async listClasificaciones(_req: Request, res: Response, next: NextFunction) {
+    try {
+      return res.json(await TurnoClassificationAdminService.list());
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Crea una clasificación de turno.
+   */
+  static async createClasificacion(req: Request, res: Response, next: NextFunction) {
+    try {
+      return res
+        .status(201)
+        .json(await TurnoClassificationAdminService.create(req.body));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Actualiza el nombre o estado de una clasificación.
+   */
+  static async updateClasificacion(req: Request, res: Response, next: NextFunction) {
+    try {
+      return res.json(
+        await TurnoClassificationAdminService.update(
+          req.params.id,
+          req.body,
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Elimina una clasificación sin turnos asociados.
+   */
+  static async deleteClasificacion(req: Request, res: Response, next: NextFunction) {
+    try {
+      await TurnoClassificationAdminService.remove(req.params.id);
+      return res.json({ message: "Clasificación eliminada con éxito" });
     } catch (error) {
       next(error);
     }
