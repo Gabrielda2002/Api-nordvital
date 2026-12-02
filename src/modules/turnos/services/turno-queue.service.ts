@@ -64,8 +64,14 @@ export class TurnoQueueService {
    * Genera el código alfanumérico visible del ticket según la prioridad y correlativo
    * Ej: Prioritario número 5 -> P-005, General número 12 -> G-012
    */
-  static generateTicketCode(priority: TurnoPriority, dailyNumber: number): string {
-    const prefix = priority === TurnoPriority.PRIORITARIO ? "P" : "G";
+  static generateTicketCode(
+    priority: TurnoPriority,
+    dailyNumber: number,
+    ticketPrefix?: string | null,
+  ): string {
+    const prefix =
+      ticketPrefix ??
+      (priority === TurnoPriority.PRIORITARIO ? "P" : "G");
     const formattedNumber = String(dailyNumber).padStart(3, "0");
     return `${prefix}-${formattedNumber}`;
   }

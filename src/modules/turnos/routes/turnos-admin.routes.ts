@@ -37,6 +37,14 @@ const administrador = authorizeRoles([ROLE_IDS.ADMINISTRADOR]);
  *             required: [name]
  *             properties:
  *               name: { type: string, minLength: 3, maxLength: 150 }
+ *               code:
+ *                 type: string
+ *                 nullable: true
+ *                 pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+ *               ticketPrefix:
+ *                 type: string
+ *                 nullable: true
+ *                 pattern: '^[A-Z]{1,3}$'
  *     responses:
  *       201:
  *         description: Servicio creado
@@ -48,7 +56,7 @@ router.post("/servicios", administrador, TurnosAdminController.createServicio);
  * @swagger
  * /turnos/admin/servicios/{id}:
  *   put:
- *     summary: Editar el nombre y estado de un servicio de turnos
+ *     summary: Editar nombre, código, prefijo de ticket y estado de un servicio de turnos
  *     tags: [Turnos - Administración]
  *     security:
  *       - bearerAuth: []
@@ -66,6 +74,14 @@ router.post("/servicios", administrador, TurnosAdminController.createServicio);
  *             required: [name, status]
  *             properties:
  *               name: { type: string, minLength: 3, maxLength: 150 }
+ *               code:
+ *                 type: string
+ *                 nullable: true
+ *                 pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+ *               ticketPrefix:
+ *                 type: string
+ *                 nullable: true
+ *                 pattern: '^[A-Z]{1,3}$'
  *               status:
  *                 oneOf:
  *                   - { type: boolean }

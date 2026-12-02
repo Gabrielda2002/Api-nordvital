@@ -25,7 +25,11 @@ export class TurnosAdminController {
 
   static async createServicio(req: Request, res: Response, next: NextFunction) {
     try {
-      const service = await TurnoServiceCatalogService.create(req.body?.name);
+      const service = await TurnoServiceCatalogService.create({
+        name: req.body?.name,
+        code: req.body?.code,
+        ticketPrefix: req.body?.ticketPrefix,
+      });
       return res.status(201).json(service);
     } catch (error) {
       next(error);
@@ -38,7 +42,12 @@ export class TurnosAdminController {
       if (!Number.isSafeInteger(id) || id <= 0) {
         throw new BadRequestError("El ID del servicio no es válido");
       }
-      const service = await TurnoServiceCatalogService.update(id, req.body?.name, req.body?.status);
+      const service = await TurnoServiceCatalogService.update(id, {
+        name: req.body?.name,
+        code: req.body?.code,
+        ticketPrefix: req.body?.ticketPrefix,
+        status: req.body?.status,
+      });
       return res.json(service);
     } catch (error) {
       next(error);

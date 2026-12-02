@@ -1,11 +1,24 @@
 import { BaseEntity, Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { IsBoolean, IsNotEmpty, Length } from "class-validator";
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, Length, Matches } from "class-validator";
 
 @Entity("attention_services")
 export class ServicioAtencion extends BaseEntity {
 
     @PrimaryGeneratedColumn({ name: "id", type: "int" })
     id: number
+
+    @Column({ name: "code", type: "varchar", length: 64, nullable: true, unique: true })
+    @IsOptional()
+    @IsString()
+    @Matches(/^[A-Z][A-Z0-9_]{0,63}$/)
+    code?: string | null
+
+    @Column({ name: "ticket_prefix", type: "varchar", length: 3, nullable: true })
+    @IsOptional()
+    @IsString()
+    @Length(1, 3)
+    @Matches(/^[A-Z]{1,3}$/)
+    ticketPrefix?: string | null
 
     @Column({ name: "name", type: "varchar", length: 150 })
     @IsNotEmpty({ message: "El nombre del servicio de atención no puede estar vacío" })

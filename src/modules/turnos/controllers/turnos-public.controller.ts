@@ -21,6 +21,10 @@ import { TurnoTvService } from "../services/turno-tv.service";
 import { TurnoClassification } from "../entities/TurnoClassification";
 import { TurnoFloor } from "../entities/TurnoFloor";
 import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
+import {
+  CONFIRMATION_CLASSIFICATION_CODE,
+  CONFIRMATION_SERVICE_CODE,
+} from "../constants/turno-confirmation";
 
 export class TurnosPublicController {
   /**
@@ -66,6 +70,12 @@ export class TurnosPublicController {
           ? TurnoFloorRoutingService.getOpenServiceIds(config.headquarterId)
           : null,
       ]);
+      const availableServices = activeServices.filter(
+        ({ id }) => !openServiceIds || openServiceIds.has(id),
+      );
+      const confirmationServiceAvailable = availableServices.some(
+        ({ code }) => code === CONFIRMATION_SERVICE_CODE,
+      );
 
       return res.json({
         headquarter: {
@@ -80,15 +90,28 @@ export class TurnosPublicController {
           geoRadiusMeters: config.geoRadiusMeters,
         },
         averageServiceMinutes: config.averageServiceMinutes,
-        services: activeServices.filter(({ id }) => !openServiceIds || openServiceIds.has(id)).map((s) => ({
-          id: s.id,
-          name: s.name,
-        })),
+        services: availableServices
+          .filter(({ code }) => code !== CONFIRMATION_SERVICE_CODE)
+          .map((s) => ({
+            id: s.id,
+            name: s.name,
+          })),
         documentTypes: activeDocumentTypes.map((d) => ({
           id: d.id,
           name: d.name,
         })),
-        classifications: classifications.map(({ code, name }) => ({ code, name })),
+        classifications: classifications
+          .filter(
+            ({ code }) =>
+              code !== CONFIRMATION_CLASSIFICATION_CODE ||
+              confirmationServiceAvailable,
+          )
+          .map(({ code, name }) => ({
+            code,
+            name,
+            requiresServiceSelection:
+              code !== CONFIRMATION_CLASSIFICATION_CODE,
+          })),
       });
     } catch (error) {
       next(error);
@@ -180,7 +203,6 @@ export class TurnosPublicController {
       } = req.body;
 
       if (!slug) throw new BadRequestError("El slug de la sede es requerido");
-      if (!serviceId) throw new BadRequestError("El servicio de atención es requerido");
       if (!documentNumber) throw new BadRequestError("El número de documento es requerido");
       if (!name) throw new BadRequestError("El nombre del paciente es requerido");
       if (!phoneNumber) throw new BadRequestError("El número celular es requerido");
@@ -202,18 +224,9 @@ export class TurnosPublicController {
         configEnv.server.isDevelopment
       );
 
-      // 3. Validar existencia del servicio
-      const service = await ServicioAtencion.findOne({
-        where: { id: Number(serviceId), status: true },
-      });
-      
-      if (!service) {
-        throw new NotFoundError("El servicio seleccionado no existe o no está activo");
-      }
-
-      const { created, turno } = await TurnoIssuanceService.issue({
+      const { created, turno, service } = await TurnoIssuanceService.issue({
         headquarterId: config.headquarterId,
-        serviceId: service.id,
+        serviceId,
         priority: priority === TurnoPriority.PRIORITARIO ? TurnoPriority.PRIORITARIO : TurnoPriority.GENERAL,
         classification,
         documentNumber: String(documentNumber).trim(),
@@ -263,7 +276,7 @@ export class TurnosPublicController {
             ...(turno.floorId == null ? {} : { floorId: turno.floorId }),
           },
           serviciosAsignados: {
-            serviceId: Number(serviceId),
+            serviceId: service.id,
           },
         },
       });

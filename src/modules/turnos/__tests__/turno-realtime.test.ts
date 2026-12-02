@@ -132,12 +132,18 @@ describe("Eventos de integración pública", () => {
     t.mock.method(ServicioAtencion, "find", async (options: { where: { id?: unknown; status: boolean } }) => {
       assert.ok(options.where.id);
       assert.equal(options.where.status, true);
-      return [{ id: 2, name: "Medicina" }];
+      return [
+        { id: 2, name: "Medicina", code: null },
+        { id: 8, name: "Confirmación de citas", code: "CONFIRMACION_CITAS" },
+      ];
     });
     t.mock.method(TipoDocumento, "find", async () => []);
     t.mock.method(TurnoClassification, "find", async (options: { where: object }) => {
       assert.deepEqual(options.where, { isActive: true });
-      return [{ id: 4, code: "AUTORIZACIONES", name: "Autorizaciones", isActive: true }];
+      return [
+        { id: 4, code: "AUTORIZACIONES", name: "Autorizaciones", isActive: true },
+        { id: 5, code: "CONFIRMACION_CITAS", name: "Confirmación de citas", isActive: true },
+      ];
     });
     const harness = responseHarness();
 
@@ -145,7 +151,18 @@ describe("Eventos de integración pública", () => {
 
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.body.services, [{ id: 2, name: "Medicina" }]);
-    assert.deepEqual(harness.body.classifications, [{ code: "AUTORIZACIONES", name: "Autorizaciones" }]);
+    assert.deepEqual(harness.body.classifications, [
+      {
+        code: "AUTORIZACIONES",
+        name: "Autorizaciones",
+        requiresServiceSelection: true,
+      },
+      {
+        code: "CONFIRMACION_CITAS",
+        name: "Confirmación de citas",
+        requiresServiceSelection: false,
+      },
+    ]);
   });
 
   it("devuelve una lista pública vacía cuando no hay asignaciones para la sede", async (t) => {
@@ -165,19 +182,26 @@ describe("Eventos de integración pública", () => {
   it("solo ofrece servicios con emisión abierta cuando la sede enruta por piso", async (t) => {
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 7, slug: "torre", isFloorRoutingEnabled: true }));
     t.mock.method(TurnoSedeServicio, "find", async () => [{ serviceId: 2 }, { serviceId: 8 }]);
-    t.mock.method(ServicioAtencion, "find", async () => [{ id: 2, name: "Consultas" }, { id: 8, name: "Muestras" }]);
+    t.mock.method(ServicioAtencion, "find", async () => [
+      { id: 2, name: "Consultas", code: null },
+      { id: 8, name: "Confirmación de citas", code: "CONFIRMACION_CITAS" },
+    ]);
     t.mock.method(TurnoFloorService, "find", async (options: { where: { headquarterId: number } }) => {
       assert.equal(options.where.headquarterId, 7);
       return [{ serviceId: 2, opensAt: null, closesAt: null }];
     });
     t.mock.method(TipoDocumento, "find", async () => []);
-    t.mock.method(TurnoClassification, "find", async () => []);
+    t.mock.method(TurnoClassification, "find", async () => [{
+      code: "CONFIRMACION_CITAS",
+      name: "Confirmación de citas",
+    }]);
     const harness = responseHarness();
 
     await TurnosPublicController.getSedeConfig({ params: { slug: "torre" } } as unknown as Request, harness.response, harness.next);
 
     assert.deepEqual(harness.errors, []);
     assert.deepEqual(harness.body.services, [{ id: 2, name: "Consultas" }]);
+    assert.deepEqual(harness.body.classifications, []);
   });
 
   it("devuelve hasta cinco próximos por antigüedad sin atribuir orden global de despacho", async (t) => {
@@ -620,10 +644,11 @@ describe("Eventos de integración pública", () => {
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ headquarterId: 1, latitude: 7.9, longitude: -72.5, geoRadiusMeters: 150, averageServiceMinutes: 10 }));
     t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async (_headquarterId: number, serviceId: number) => [serviceId]);
     t.mock.method(ServicioAtencion, "findOne", async () => ({ id: 2, name: "Servicio" }));
+    const service = Object.assign(new ServicioAtencion(), { id: 2, name: "Servicio" });
     t.mock.method(TurnoIssuanceService, "issue", async (input: { classification: string }) => {
       assert.equal(input.classification, " ASIGNACION_CITAS ");
       calls.push("commit");
-      return { created: true, turno };
+      return { created: true, turno, service };
     });
     t.mock.method(Turno, "find", async () => [turno]);
     t.mock.method(SesionAtencion, "count", async () => 1);
@@ -639,6 +664,64 @@ describe("Eventos de integración pública", () => {
     assert.equal(harness.body.token, "new-ticket");
     assert.equal(harness.body.classification, "ASIGNACION_CITAS");
     assert.deepEqual(calls, ["commit", "notify"]);
+  });
+
+  it("emite confirmación de citas sin exigir una selección de servicio", async (t) => {
+    const turno = Object.assign(new Turno(), {
+      id: 3,
+      serviceId: 8,
+      priority: TurnoPriority.GENERAL,
+      status: TurnoStatus.PENDIENTE,
+      ticketToken: "confirmation-ticket",
+      createdAt: new Date(),
+      classification: { code: "CONFIRMACION_CITAS" },
+    });
+    const service = Object.assign(new ServicioAtencion(), {
+      id: 8,
+      code: "CONFIRMACION_CITAS",
+      name: "Confirmación de citas",
+    });
+    t.mock.method(TurnoSedeConfig, "findOne", async () => ({
+      headquarterId: 1,
+      latitude: 7.9,
+      longitude: -72.5,
+      geoRadiusMeters: 150,
+      averageServiceMinutes: 10,
+    }));
+    t.mock.method(
+      TurnoIssuanceService,
+      "issue",
+      async (issueInput: { serviceId?: unknown; classification: string }) => {
+        assert.equal(issueInput.serviceId, undefined);
+        assert.equal(issueInput.classification, "CONFIRMACION_CITAS");
+        return { created: true, turno, service };
+      },
+    );
+    t.mock.method(TurnoServiceCoverageService, "getQueueServiceIds", async () => [8]);
+    t.mock.method(Turno, "find", async () => [turno]);
+    t.mock.method(SesionAtencion, "count", async () => 1);
+    t.mock.method(TurnoSocketService, "notificarAvanceCola", async () => undefined);
+    const harness = responseHarness();
+
+    await TurnosPublicController.emitirTicket({
+      body: {
+        slug: "sede",
+        classification: "CONFIRMACION_CITAS",
+        documentNumber: "123456",
+        documentTypeId: 1,
+        name: "Paciente",
+        phoneNumber: "3000000000",
+        userLatitude: 7.9,
+        userLongitude: -72.5,
+      },
+    } as Request, harness.response, harness.next);
+
+    assert.deepEqual(harness.errors, []);
+    assert.equal(harness.status, 201);
+    assert.deepEqual(harness.body.service, {
+      id: 8,
+      name: "Confirmación de citas",
+    });
   });
 
   for (const classification of [undefined, null, "", "mal-formado"]) {

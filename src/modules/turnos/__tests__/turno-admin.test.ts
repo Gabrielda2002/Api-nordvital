@@ -96,10 +96,13 @@ describe("Catálogo administrativo de servicios de turnos", () => {
   it("crea un servicio activo con el nombre limpio y rechaza nombres inválidos", async (t) => {
     t.mock.method(ServicioAtencion, "create", (data: unknown) => data);
     t.mock.method(ServicioAtencion, "save", async (data: unknown) => data);
-    assert.deepEqual(await TurnoServiceCatalogService.create("  Medicina  "), {
-      name: "Medicina", status: true,
+    assert.deepEqual(await TurnoServiceCatalogService.create({ name: "  Medicina  " }), {
+      name: "Medicina", code: null, ticketPrefix: null, status: true,
     });
-    assert.throws(() => TurnoServiceCatalogService.create("  ab  "), BadRequestError);
+    await assert.rejects(
+      TurnoServiceCatalogService.create({ name: "  ab  " }),
+      BadRequestError,
+    );
   });
 
   function mockCatalogTransaction(
@@ -139,11 +142,17 @@ describe("Catálogo administrativo de servicios de turnos", () => {
 
   it("renombra, desactiva y reactiva un servicio sin modificar su identidad", async (t) => {
     mockCatalogTransaction(t);
-    const updated = await TurnoServiceCatalogService.update(7, "  Medicina general  ", "0");
+    const updated = await TurnoServiceCatalogService.update(7, {
+      name: "  Medicina general  ",
+      status: "0",
+    });
     assert.equal(updated.id, 7);
     assert.equal(updated.name, "Medicina general");
     assert.equal(updated.status, false);
-    assert.equal((await TurnoServiceCatalogService.update(7, updated.name, "1")).status, true);
+    assert.equal((await TurnoServiceCatalogService.update(7, {
+      name: updated.name,
+      status: "1",
+    })).status, true);
   });
 
   for (const [label, session, date] of [
@@ -153,7 +162,13 @@ describe("Catálogo administrativo de servicios de turnos", () => {
     it(`rechaza la desactivación si hay ${label}`, async (t) => {
       t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-30T05:01:00Z") });
       const service = mockCatalogTransaction(t, session, date);
-      await assert.rejects(() => TurnoServiceCatalogService.update(7, "Otro nombre", false), ConflictError);
+      await assert.rejects(
+        () => TurnoServiceCatalogService.update(7, {
+          name: "Otro nombre",
+          status: false,
+        }),
+        ConflictError,
+      );
       assert.equal(service.status, true);
       assert.equal(service.name, "Medicina");
     });
@@ -162,6 +177,118 @@ describe("Catálogo administrativo de servicios de turnos", () => {
   it("permite desactivar con un turno sin resolver del día anterior", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-30T05:01:00Z") });
     mockCatalogTransaction(t, false, new Date("2026-11-30T04:59:59Z"));
-    assert.equal((await TurnoServiceCatalogService.update(7, "Medicina", false)).status, false);
+    assert.equal((await TurnoServiceCatalogService.update(7, {
+      name: "Medicina",
+      status: false,
+    })).status, false);
+  });
+
+  it("normaliza código y prefijo opcionales al crear un servicio", async (t) => {
+    t.mock.method(ServicioAtencion, "findOne", async () => null);
+    t.mock.method(ServicioAtencion, "create", (data: unknown) => data);
+    t.mock.method(ServicioAtencion, "save", async (data: unknown) => data);
+
+    assert.deepEqual(await TurnoServiceCatalogService.create({
+      name: "Laboratorio",
+      code: " laboratorio ",
+      ticketPrefix: " lab ",
+    }), {
+      name: "Laboratorio",
+      code: "LABORATORIO",
+      ticketPrefix: "LAB",
+      status: true,
+    });
+    await assert.rejects(
+      TurnoServiceCatalogService.create({
+        name: "Laboratorio",
+        ticketPrefix: "LARG",
+      }),
+      BadRequestError,
+    );
+  });
+
+  it("rechaza un código de servicio duplicado", async (t) => {
+    t.mock.method(ServicioAtencion, "findOne", async () => ({ id: 9 }));
+    const save = t.mock.method(
+      ServicioAtencion,
+      "save",
+      async () => assert.fail("No debe guardar un código duplicado"),
+    );
+
+    await assert.rejects(
+      TurnoServiceCatalogService.create({
+        name: "Laboratorio",
+        code: "LABORATORIO",
+      }),
+      /El código del servicio ya está en uso/,
+    );
+    assert.equal(save.mock.callCount(), 0);
+  });
+
+  it("actualiza código y prefijo sin cambiar la identidad del servicio", async (t) => {
+    const service = Object.assign(new ServicioAtencion(), {
+      id: 7,
+      name: "Laboratorio",
+      code: null,
+      ticketPrefix: null,
+      status: true,
+    });
+    const manager = {
+      findOne: async () => service,
+      exists: async (entity: unknown) => {
+        assert.equal(entity, ServicioAtencion);
+        return false;
+      },
+      save: async (entity: ServicioAtencion) => entity,
+    } as unknown as EntityManager;
+    t.mock.method(ServicioAtencion, "getRepository", () => ({
+      manager: {
+        transaction: async (
+          _isolation: string,
+          work: (transactionManager: EntityManager) => unknown,
+        ) => work(manager),
+      },
+    } as unknown as Repository<ServicioAtencion>));
+
+    const updated = await TurnoServiceCatalogService.update(7, {
+      name: "Laboratorio",
+      code: " laboratorio ",
+      ticketPrefix: " lab ",
+      status: true,
+    });
+
+    assert.equal(updated.id, 7);
+    assert.equal(updated.code, "LABORATORIO");
+    assert.equal(updated.ticketPrefix, "LAB");
+  });
+
+  it("protege el código reservado de confirmación de citas", async (t) => {
+    const service = Object.assign(new ServicioAtencion(), {
+      id: 8,
+      name: "Confirmación de citas",
+      code: "CONFIRMACION_CITAS",
+      status: true,
+    });
+    const manager = {
+      findOne: async () => service,
+      save: async () => assert.fail("No debe guardar el cambio"),
+    } as unknown as EntityManager;
+    t.mock.method(ServicioAtencion, "getRepository", () => ({
+      manager: {
+        transaction: async (
+          _isolation: string,
+          work: (transactionManager: EntityManager) => unknown,
+        ) => work(manager),
+      },
+    } as unknown as Repository<ServicioAtencion>));
+
+    await assert.rejects(
+      TurnoServiceCatalogService.update(8, {
+        name: service.name,
+        code: "OTRO_CODIGO",
+        status: true,
+      }),
+      /No se puede cambiar el código/,
+    );
   });
 });

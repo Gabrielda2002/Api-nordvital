@@ -36,6 +36,25 @@ describe("TurnoQueueService", () => {
       assert.equal(TurnoQueueService.generateTicketCode(TurnoPriority.PRIORITARIO, 1), "P-001");
       assert.equal(TurnoQueueService.generateTicketCode(TurnoPriority.PRIORITARIO, 7), "P-007");
     });
+
+    it("usa el prefijo del servicio sin cambiar el consecutivo numérico", () => {
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.GENERAL,
+          9,
+          "LAB",
+        ),
+        "LAB-009",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          10,
+          null,
+        ),
+        "P-010",
+      );
+    });
   });
 
   describe("calculateAheadCount", () => {

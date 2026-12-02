@@ -17,7 +17,7 @@ const router = Router();
  *           type: string
  *     responses:
  *       200:
- *         description: Configuración de sede, servicios activos asignados, documentTypes activos y classifications activas (code, name). Si la sede enruta por piso, solo incluye servicios con al menos un piso abierto para emisión.
+ *         description: Configuración de sede, servicios activos asignados, documentTypes activos y classifications activas (code, name, requiresServiceSelection). El servicio interno de confirmación no aparece como selección manual. Si la sede enruta por piso, solo incluye servicios y clasificaciones automáticas con al menos un piso abierto para emisión.
  *       404:
  *         description: Sede no encontrada o no habilitada
  */
@@ -61,12 +61,13 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [slug, serviceId, classification, documentNumber, documentTypeId, name, phoneNumber]
+ *             required: [slug, classification, documentNumber, documentTypeId, name, phoneNumber]
  *             properties:
  *               slug:
  *                 type: string
  *               serviceId:
  *                 type: integer
+ *                 description: Obligatorio excepto cuando classification es CONFIRMACION_CITAS; en ese caso se ignora y la API asigna el servicio reservado de la sede.
  *               classification:
  *                 type: string
  *                 description: Código de una clasificación activa devuelta en la configuración pública.
@@ -100,7 +101,7 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  *       403:
  *         description: Ubicación fuera del radio permitido u omisión solicitada fuera de desarrollo
  *       400:
- *         description: Sede sin servicios configurados, servicio no asignado o emisión cerrada en todos los pisos para ese servicio
+ *         description: Sede sin servicios configurados, servicio no asignado, confirmación no configurada o emisión cerrada en todos los pisos para ese servicio
  *       409:
  *         description: Paciente con turno activo del día en cualquier sede o servicio; incluye activeTicket recuperable
  */

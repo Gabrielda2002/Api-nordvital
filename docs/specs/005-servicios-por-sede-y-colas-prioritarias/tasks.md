@@ -23,6 +23,32 @@ Esta sección y la spec actualizada sustituyen las reglas de exclusividad de A�
 
 **Despliegue pendiente:** Respaldar y aplicar ambas migraciones en orden solo con autorización; desplegar API y frontend coordinadamente. No reclasificar módulos ni reconfigurar servicios ya asignados.
 
+## Extensión vigente — Servicio automático para Confirmación de Citas
+
+- [x] Acordar que Confirmación de Citas conserva su clasificación y utiliza un servicio interno reservado.
+- [x] Agregar un código estable y único al catálogo de servicios mediante una migración nueva.
+- [x] Insertar el servicio Confirmación de Citas sin depender de un ID fijo.
+- [x] Permitir emitir esa clasificación sin `serviceId` y resolver el servicio por su código.
+- [x] Mantener `serviceId` obligatorio para las demás clasificaciones.
+- [x] Excluir el servicio reservado de la selección pública e indicar qué clasificaciones requieren selección manual.
+- [x] Rechazar confirmaciones sin asignación de sede o piso abierto y usos manuales del servicio reservado.
+- [x] Actualizar pruebas, Swagger y verificaciones locales.
+
+La migración no asignará automáticamente el servicio a sedes ni pisos porque esa decisión es operativa. Después de aplicarla, un Administrador deberá habilitar el servicio en cada sede y configurar sus pisos antes de que la clasificación aparezca en la configuración pública.
+
+**Verificación local:** pruebas focalizadas de emisión/configuración: 96 aprobadas. Suite completa: 200 aprobadas. `npx tsc --noEmit`, `pnpm build` y `git diff --check`: salida 0. La migración quedó pendiente y no fue ejecutada.
+
+## Extensión vigente — Código y prefijo administrables por servicio
+
+- [x] Acordar que el prefijo es opcional, admite entre una y tres letras y no cambia el consecutivo diario.
+- [x] Agregar `ticketPrefix` nullable al catálogo dentro de la migración pendiente.
+- [x] Permitir configurar `code` y `ticketPrefix` al crear y editar servicios.
+- [x] Validar formato y unicidad del código, formato del prefijo y protección del código reservado.
+- [x] Usar el prefijo del servicio en tickets nuevos y conservar G/P cuando no exista.
+- [x] Actualizar Swagger y pruebas de catálogo, migración y generación de tickets.
+
+**Verificación local:** pruebas focalizadas de catálogo, emisión, colas y tiempo real: 131 aprobadas. Suite completa: 205 aprobadas. `npx tsc --noEmit`, `pnpm build` y `git diff --check`: salida 0. `pnpm m:show` reportó `[X] 174 AddAttentionServiceMetadata1796154977708` aplicada en la base configurada. No ejecuté `pnpm m:run` ni `down` durante esta tarea.
+
 ## Historial — Implementación previa de exclusividad (sustituida)
 
 La [spec](spec.md) y el [plan](plan.md) están aprobados. Ejecutar las unidades en orden; mantener pruebas y documentación con el comportamiento que verifican.

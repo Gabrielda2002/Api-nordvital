@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DataSource, EntityManager, QueryRunner, Repository, TableColumn } from "typeorm";
+import { DataSource, EntityManager, QueryRunner, Repository, TableColumn, TableIndex } from "typeorm";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
 import { TurnoDayService } from "../services/turno-day.service";
 import { TurnoGeoService } from "../services/turno-geo.service";
@@ -14,6 +14,7 @@ import { ModuloAtencion } from "../entities/ModuloAtencion";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { AddTurnoClassificationCatalog1796069013938 } from "../../../migrations/1796069013938-add-turno-classification-catalog";
 import { AddTurnoFloors1796069068354 } from "../../../migrations/1796069068354-add-turno-floors";
+import { AddAttentionServiceMetadata1796154977708 } from "../../../migrations/1796154977708-add-attention-service-metadata";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { Pacientes } from "../../patients/entities/pacientes";
@@ -136,6 +137,62 @@ describe("Ingreso a colas por piso", () => {
 });
 
 describe("Configuración de catálogo y pisos", () => {
+  it("agrega un código estable e inserta el servicio de confirmación sin fijar su ID", async (t) => {
+    const statements: Array<{ sql: string; parameters?: unknown[] }> = [];
+    const addedColumns: TableColumn[] = [];
+    let createdIndex: TableIndex | undefined;
+    const runner = {
+      addColumn: async (table: string, column: TableColumn) => {
+        assert.equal(table, "attention_services");
+        addedColumns.push(column);
+      },
+      createIndex: async (table: string, index: TableIndex) => {
+        assert.equal(table, "attention_services");
+        createdIndex = index;
+      },
+      query: async (sql: string, parameters?: unknown[]) => {
+        statements.push({ sql, parameters });
+        return [];
+      },
+    } as unknown as QueryRunner;
+
+    await new AddAttentionServiceMetadata1796154977708().up(runner);
+
+    assert.equal(addedColumns[0]?.name, "code");
+    assert.equal(addedColumns[0]?.length, "64");
+    assert.equal(addedColumns[0]?.isNullable, true);
+    assert.equal(addedColumns[1]?.name, "ticket_prefix");
+    assert.equal(addedColumns[1]?.length, "3");
+    assert.equal(addedColumns[1]?.isNullable, true);
+    assert.equal(createdIndex?.name, "uq_attention_services_code");
+    assert.equal(createdIndex?.isUnique, true);
+    assert.deepEqual(createdIndex?.columnNames, ["code"]);
+    assert.match(statements[0].sql, /UPDATE attention_services/);
+    assert.deepEqual(statements[0].parameters, [
+      "CONFIRMACION_CITAS",
+      "CONFIRMACIÓN DE CITAS",
+    ]);
+    assert.match(statements[1].sql, /WHERE NOT EXISTS/);
+    assert.deepEqual(statements[1].parameters, [
+      "CONFIRMACION_CITAS",
+      "CONFIRMACIÓN DE CITAS",
+      "CONFIRMACION_CITAS",
+    ]);
+  });
+
+  it("bloquea retirar el código si el servicio de confirmación está en uso", async () => {
+    const runner = {
+      query: async () => [{ id: 8 }],
+      dropIndex: async () => assert.fail("No debe retirar el índice"),
+      dropColumn: async () => assert.fail("No debe retirar la columna"),
+    } as unknown as QueryRunner;
+
+    await assert.rejects(
+      new AddAttentionServiceMetadata1796154977708().down(runner),
+      /está en uso/,
+    );
+  });
+
   it("elimina el enum solo después de verificar el traslado de los códigos históricos", async (t) => {
     const statements: Array<{ sql: string; parameters?: unknown[] }> = [];
     const runner = new DataSource({ type: "mysql", database: "test" }).createQueryRunner();
@@ -295,6 +352,116 @@ describe("Integración pública de turnos", () => {
       await assert.rejects(TurnoIssuanceService.issue({ ...input, classification: value }), BadRequestError);
     }
     assert.equal(repository.mock.callCount(), 0);
+  });
+
+  it("mantiene el servicio obligatorio para clasificaciones no automáticas", async (t) => {
+    const repository = t.mock.method(
+      Turno,
+      "getRepository",
+      () => assert.fail("No debe abrir la transacción"),
+    );
+
+    await assert.rejects(
+      TurnoIssuanceService.issue({
+        ...input,
+        serviceId: undefined,
+      }),
+      { message: "El servicio de atención es requerido" },
+    );
+    assert.equal(repository.mock.callCount(), 0);
+  });
+
+  it("resuelve por código el servicio de confirmación sin recibir su ID", async (t) => {
+    const saved: object[] = [];
+    const confirmationService = Object.assign(new ServicioAtencion(), {
+      id: 11,
+      code: "CONFIRMACION_CITAS",
+      name: "Confirmación de citas",
+      status: true,
+    });
+    const manager = {
+      findOne: async (entity: unknown, options: { where: Record<string, unknown> }) => {
+        if (entity === TurnoClassification) {
+          return { ...activeClassification, code: "CONFIRMACION_CITAS" };
+        }
+        if (entity === ServicioAtencion) {
+          assert.deepEqual(options.where, {
+            code: "CONFIRMACION_CITAS",
+            status: true,
+          });
+          return confirmationService;
+        }
+        if (entity === Pacientes) return { id: 7 };
+        if (entity === TurnoSedeConfig) return { isFloorRoutingEnabled: false };
+        if (entity === Sedes) return { id: input.headquarterId };
+        if (entity === Turno) return null;
+        assert.fail("Entidad inesperada");
+      },
+      find: async (entity: unknown) => {
+        assert.equal(entity, TurnoSedeServicio);
+        return [{ serviceId: confirmationService.id }];
+      },
+      create: (entity: new () => object, values: object) =>
+        Object.assign(new entity(), values),
+      save: async (entity: object) => {
+        saved.push(entity);
+        if (entity instanceof Turno) entity.id = 9;
+        return entity;
+      },
+    } as unknown as EntityManager;
+    t.mock.method(Turno, "getRepository", () => ({
+      manager: {
+        transaction: async (
+          _level: string,
+          work: (em: EntityManager) => unknown,
+        ) => work(manager),
+      },
+    } as unknown as Repository<Turno>));
+    t.mock.method(TurnoQueueService, "getNextDailyNumber", async () => 4);
+
+    const result = await TurnoIssuanceService.issue({
+      ...input,
+      serviceId: undefined,
+      classification: "CONFIRMACION_CITAS",
+    });
+
+    assert.equal(result.service, confirmationService);
+    assert.equal(result.turno.serviceId, confirmationService.id);
+    assert.equal(result.turno.service, confirmationService);
+    assert.ok(saved.some((entity) => entity instanceof Turno));
+  });
+
+  it("impide usar manualmente el servicio reservado en otra clasificación", async (t) => {
+    const manager = {
+      findOne: async (entity: unknown) => {
+        if (entity === TurnoClassification) return activeClassification;
+        if (entity === Pacientes) return { id: 7 };
+        if (entity === TurnoSedeConfig) return { isFloorRoutingEnabled: false };
+        if (entity === Sedes) return { id: input.headquarterId };
+        if (entity === ServicioAtencion) {
+          return {
+            id: input.serviceId,
+            code: "CONFIRMACION_CITAS",
+            status: true,
+          };
+        }
+        assert.fail("Entidad inesperada");
+      },
+      find: async () => [{ serviceId: input.serviceId }],
+    } as unknown as EntityManager;
+    t.mock.method(Turno, "getRepository", () => ({
+      manager: {
+        transaction: async (
+          _level: string,
+          work: (em: EntityManager) => unknown,
+        ) => work(manager),
+      },
+    } as unknown as Repository<Turno>));
+
+    await assert.rejects(
+      TurnoIssuanceService.issue(input),
+      /está reservado para su clasificación/,
+    );
   });
 
   for (const classification of ["ASIGNACION_CITAS", "AUTORIZACIONES", "CITA_NO_PROGRAMADA", "CODIGO_FUTURO"]) {

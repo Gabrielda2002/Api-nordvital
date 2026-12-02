@@ -14,7 +14,8 @@ Permitir que cada sede configure manualmente sus servicios y que cualquier módu
 - Atender turnos generales y prioritarios desde los mismos módulos, sin tipo exclusivo de atención.
 - Limitar la selección de servicios de una sesión a los habilitados para la sede del módulo.
 - Despachar prioritarios antes que generales entre los servicios de la sesión y conservar FIFO dentro de cada prioridad.
-- Guardar la clasificación Asignación de Citas, Confirmación de Citas o Trámites Administrativos con cada nuevo turno público, sin filtrar servicios por clasificación.
+- Guardar la clasificación seleccionada con cada nuevo turno público.
+- Asignar automáticamente una cola reservada cuando la clasificación sea Confirmación de Citas.
 - Validar que las transferencias se dirijan a servicios activos y habilitados en la sede del turno.
 - Impedir retirar un servicio de una sede mientras haya una sesión activa que lo atienda o turnos sin resolver asociados a él.
 - Mantener las asignaciones de servicios vacías al inicio; el Administrador configurará cada sede manualmente.
@@ -42,11 +43,25 @@ Permitir que cada sede configure manualmente sus servicios y que cualquier módu
 - **RF-19:** CUANDO se emita un turno público, EL SISTEMA guardará la clasificación seleccionada entre Asignación de Citas, Confirmación de Citas y Trámites Administrativos.
 - **RF-20:** SI falta una clasificación válida en una emisión pública, ENTONCES EL SISTEMA rechazará la solicitud antes de guardar el turno.
 - **RF-21:** CUANDO se consulte un ticket, EL SISTEMA devolverá su clasificación guardada o su ausencia para turnos anteriores al cambio.
-- **RF-22:** CUANDO se seleccione cualquiera de las tres clasificaciones, EL SISTEMA mantendrá los mismos servicios habilitados para la sede.
+- **RF-22:** CUANDO se consulte la configuración pública, EL SISTEMA indicará si cada clasificación requiere selección manual de servicio.
+- **RF-23:** CUANDO se seleccione Confirmación de Citas, EL SISTEMA permitirá emitir el turno sin servicio solicitado.
+- **RF-24:** CUANDO se emita un turno de Confirmación de Citas, EL SISTEMA lo asignará al servicio reservado activo y habilitado para la sede.
+- **RF-25:** SI el servicio reservado de Confirmación de Citas no está activo, habilitado en la sede o abierto en un piso aplicable, ENTONCES EL SISTEMA rechazará la emisión sin guardar el turno.
+- **RF-26:** CUANDO se consulte la configuración pública, EL SISTEMA no ofrecerá el servicio reservado de Confirmación de Citas como una selección manual.
+- **RF-27:** SI una clasificación distinta de Confirmación de Citas solicita el servicio reservado, ENTONCES EL SISTEMA rechazará la emisión sin guardar el turno.
+- **RF-28:** CUANDO un Administrador cree o edite un servicio, EL SISTEMA permitirá configurar un código técnico opcional y un prefijo opcional de uno a tres caracteres.
+- **RF-29:** SI el código técnico no cumple el formato permitido o ya está en uso, ENTONCES EL SISTEMA rechazará el cambio sin modificar el servicio.
+- **RF-30:** SI el prefijo contiene caracteres distintos de letras o supera tres caracteres, ENTONCES EL SISTEMA rechazará el cambio sin modificar el servicio.
+- **RF-31:** CUANDO un servicio tenga prefijo configurado, EL SISTEMA generará los nuevos códigos de turno usando ese prefijo y el consecutivo diario vigente.
+- **RF-32:** CUANDO un servicio no tenga prefijo configurado, EL SISTEMA conservará los prefijos actuales G para general y P para prioritario.
+- **RF-33:** SI se intenta cambiar el código técnico del servicio reservado de Confirmación de Citas, ENTONCES EL SISTEMA rechazará el cambio.
 
 ## Restricciones
 
 - La prioridad del turno seguirá siendo la indicada al emitirlo; no dependerá del módulo ni de la clasificación del trámite.
+- El servicio reservado de Confirmación de Citas deberá configurarse por sede y por piso cuando corresponda antes de ofrecer esa clasificación.
+- El prefijo del servicio no cambiará la prioridad, el consecutivo numérico, la posición ni el orden de atención.
+- Los códigos y prefijos se normalizarán a letras mayúsculas.
 - La configuración inicial de servicios por sede será manual y no copiará automáticamente el catálogo global.
 - Los turnos históricos podrán carecer de clasificación; no se inferirá una clasificación para ellos.
 - No se realizarán cambios en el frontend dentro de esta unidad backend.

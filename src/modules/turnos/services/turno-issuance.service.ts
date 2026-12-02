@@ -22,10 +22,14 @@ import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoDayService } from "./turno-day.service";
 import { TurnoQueueService } from "./turno-queue.service";
 import { TurnoFloorRoutingService } from "./turno-floor-routing.service";
+import {
+  CONFIRMATION_CLASSIFICATION_CODE,
+  CONFIRMATION_SERVICE_CODE,
+} from "../constants/turno-confirmation";
 
 interface IssueTurnInput {
   headquarterId: number;
-  serviceId: number;
+  serviceId?: unknown;
   priority: TurnoPriority;
   classification: unknown;
   documentNumber: string;
@@ -53,6 +57,18 @@ export class TurnoIssuanceService {
       );
     }
     return value;
+  }
+
+  private static resolveRequestedServiceId(
+    serviceId: unknown,
+    classificationCode: string,
+  ): number | null {
+    if (classificationCode === CONFIRMATION_CLASSIFICATION_CODE) return null;
+    const id = Number(serviceId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new BadRequestError("El servicio de atención es requerido");
+    }
+    return id;
   }
 
   private static async findPatient(
@@ -100,8 +116,16 @@ export class TurnoIssuanceService {
   // El método issue() crea un turno para un paciente, validando que no tenga turnos activos en el día y que la sede esté habilitada para turnos. Si el paciente no existe, se crea uno nuevo. Se utiliza una transacción para garantizar la consistencia de los datos.
   static async issue(
     input: IssueTurnInput,
-  ): Promise<{ created: boolean; turno: Turno }> {
+  ): Promise<{
+    created: boolean;
+    turno: Turno;
+    service: ServicioAtencion;
+  }> {
     const classificationCode = this.normalizeClassification(input.classification);
+    const requestedServiceId = this.resolveRequestedServiceId(
+      input.serviceId,
+      classificationCode,
+    );
     return Turno.getRepository().manager.transaction(
       "READ COMMITTED",
       async (manager) => {
@@ -112,6 +136,26 @@ export class TurnoIssuanceService {
         if (!classification) {
           throw new BadRequestError("La clasificación del trámite no existe o está inactiva");
         }
+        const confirmationService =
+          classificationCode === CONFIRMATION_CLASSIFICATION_CODE
+            ? await manager.findOne(ServicioAtencion, {
+                where: {
+                  code: CONFIRMATION_SERVICE_CODE,
+                  status: true,
+                },
+                lock: { mode: "pessimistic_read" },
+              })
+            : null;
+        if (
+          classificationCode === CONFIRMATION_CLASSIFICATION_CODE &&
+          !confirmationService
+        ) {
+          throw new BadRequestError(
+            "El servicio de confirmación de citas no está disponible",
+          );
+        }
+        const resolvedServiceId =
+          confirmationService?.id ?? (requestedServiceId as number);
         const patient = await this.findPatient(manager, input);
         const config = await manager.findOne(TurnoSedeConfig, {
           where: { headquarterId: input.headquarterId, isEnabled: true },
@@ -134,20 +178,34 @@ export class TurnoIssuanceService {
             "La sede no tiene servicios de atención configurados",
           );
         }
-        const assignment = siteAssignments.find(({ serviceId }) => serviceId === input.serviceId);
+        const assignment = siteAssignments.find(
+          ({ serviceId }) => serviceId === resolvedServiceId,
+        );
         if (!assignment) {
           throw new BadRequestError(
-            "El servicio seleccionado no está habilitado para esta sede",
+            classificationCode === CONFIRMATION_CLASSIFICATION_CODE
+              ? "El servicio de confirmación de citas no está habilitado para esta sede"
+              : "El servicio seleccionado no está habilitado para esta sede",
           );
         }
-        const service = await manager.findOne(ServicioAtencion, {
-          where: { id: input.serviceId, status: true },
-          lock: { mode: "pessimistic_read" },
-        });
+        const service =
+          confirmationService ??
+          (await manager.findOne(ServicioAtencion, {
+            where: { id: resolvedServiceId, status: true },
+            lock: { mode: "pessimistic_read" },
+          }));
         if (!service)
           throw new BadRequestError(
             "El servicio seleccionado no existe o está inactivo",
           );
+        if (
+          classificationCode !== CONFIRMATION_CLASSIFICATION_CODE &&
+          service.code === CONFIRMATION_SERVICE_CODE
+        ) {
+          throw new BadRequestError(
+            "El servicio de confirmación de citas está reservado para su clasificación",
+          );
+        }
 
         const now = new Date();
         const { start, end } = TurnoDayService.getRange(now);
@@ -163,7 +221,13 @@ export class TurnoIssuanceService {
           },
           relations: ["service", "headquarter", "floor"],
         });
-        if (activeTurn) return { created: false, turno: activeTurn };
+        if (activeTurn) {
+          return {
+            created: false,
+            turno: activeTurn,
+            service: activeTurn.service ?? service,
+          };
+        }
 
         const floor = config.isFloorRoutingEnabled
           ? await TurnoFloorRoutingService.assignFloor(manager, assignment, now)
@@ -175,12 +239,14 @@ export class TurnoIssuanceService {
         );
         const turno = manager.create(Turno, {
           headquarterId: input.headquarterId,
-          serviceId: input.serviceId,
+          serviceId: service.id,
+          service,
           patientId: patient.id,
           ticketToken: randomUUID(),
           ticketCode: TurnoQueueService.generateTicketCode(
             input.priority,
             dailyNumber,
+            service.ticketPrefix,
           ),
           dailyNumber,
           priority: input.priority,
@@ -202,7 +268,7 @@ export class TurnoIssuanceService {
             notes: "Turno creado por paciente móvil",
           }),
         );
-        return { created: true, turno };
+        return { created: true, turno, service };
       },
     );
   }

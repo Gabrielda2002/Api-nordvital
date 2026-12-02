@@ -1,4 +1,4 @@
-import { Between, EntityManager, In } from "typeorm";
+import { Between, EntityManager, In, Not } from "typeorm";
 import {
   BadRequestError,
   ConflictError,
@@ -8,7 +8,13 @@ import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
 import { Turno, TurnoStatus } from "../entities/Turno";
 import { TurnoDayService } from "./turno-day.service";
-import Logger from "@core/utils/logger-wrapper";
+import { CONFIRMATION_SERVICE_CODE } from "../constants/turno-confirmation";
+
+interface ServiceCatalogInput {
+  name: unknown;
+  code?: unknown;
+  ticketPrefix?: unknown;
+}
 
 function validateName(value: unknown): string {
   const name = typeof value === "string" ? value.trim() : "";
@@ -20,6 +26,28 @@ function validateName(value: unknown): string {
   }
 
   return name;
+}
+
+function normalizeCode(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const code = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(code)) {
+    throw new BadRequestError(
+      "El código del servicio debe usar letras mayúsculas, números o guion bajo",
+    );
+  }
+  return code;
+}
+
+function normalizeTicketPrefix(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  const prefix = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (!/^[A-Z]{1,3}$/.test(prefix)) {
+    throw new BadRequestError(
+      "El prefijo del ticket debe tener entre 1 y 3 letras",
+    );
+  }
+  return prefix;
 }
 
 async function assertCanDeactivate(
@@ -62,15 +90,29 @@ export class TurnoServiceCatalogService {
     return ServicioAtencion.find({ order: { name: "ASC", id: "ASC" } });
   }
 
-  static create(value: unknown) {
-    const name = validateName(value);
+  static async create(input: ServiceCatalogInput) {
+    const name = validateName(input.name);
+    const code = normalizeCode(input.code);
+    const ticketPrefix = normalizeTicketPrefix(input.ticketPrefix);
+    if (code && await ServicioAtencion.findOne({ where: { code } })) {
+      throw new ConflictError("El código del servicio ya está en uso");
+    }
     return ServicioAtencion.save(
-      ServicioAtencion.create({ name, status: true }),
+      ServicioAtencion.create({
+        name,
+        code,
+        ticketPrefix,
+        status: true,
+      }),
     );
   }
 
-  static update(id: number, value: unknown, status: unknown) {
-    const name = validateName(value);
+  static update(
+    id: number,
+    input: ServiceCatalogInput & { status: unknown },
+  ) {
+    const name = validateName(input.name);
+    const status = input.status;
     const isActive = status === true || status === 1 || status === "1";
 
     if (!isActive && status !== false && status !== 0 && status !== "0") {
@@ -89,9 +131,34 @@ export class TurnoServiceCatalogService {
         if (!service)
           throw new NotFoundError("El servicio de atención no existe");
 
+        const code =
+          input.code === undefined ? service.code ?? null : normalizeCode(input.code);
+        const ticketPrefix =
+          input.ticketPrefix === undefined
+            ? service.ticketPrefix ?? null
+            : normalizeTicketPrefix(input.ticketPrefix);
+        if (
+          service.code === CONFIRMATION_SERVICE_CODE &&
+          code !== CONFIRMATION_SERVICE_CODE
+        ) {
+          throw new ConflictError(
+            "No se puede cambiar el código del servicio de confirmación de citas",
+          );
+        }
+        if (
+          code &&
+          code !== service.code &&
+          await manager.exists(ServicioAtencion, {
+            where: { code, id: Not(id) },
+          })
+        ) {
+          throw new ConflictError("El código del servicio ya está en uso");
+        }
         if (service.status && !isActive) await assertCanDeactivate(manager, id);
 
         service.name = name;
+        service.code = code;
+        service.ticketPrefix = ticketPrefix;
         service.status = isActive;
         return manager.save(service);
       },
