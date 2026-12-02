@@ -33,9 +33,9 @@ interface IssueTurnInput {
   priority: TurnoPriority;
   classification: unknown;
   documentNumber: string;
-  documentTypeId: number;
-  name: string;
-  phoneNumber: string;
+  documentTypeId?: unknown;
+  name?: string;
+  phoneNumber?: string;
 }
 export class TurnoIssuanceService {
   static resolveDocumentTypeId(documentTypeId: unknown): number {
@@ -75,33 +75,37 @@ export class TurnoIssuanceService {
     manager: EntityManager,
     input: IssueTurnInput,
   ): Promise<Pacientes> {
-    const where = {
-      documentNumber: input.documentNumber.trim(),
-      documentTypeId: input.documentTypeId,
-    };
+    const documentNumber = input.documentNumber.trim();
     let patient = await manager.findOne(Pacientes, {
-      where,
+      where: { documentNumber },
       lock: { mode: "pessimistic_write" },
     });
     if (patient) return patient;
 
+    const documentTypeId = this.resolveDocumentTypeId(input.documentTypeId);
+    const name = input.name?.trim();
+    const phoneNumber = input.phoneNumber?.trim();
+    if (!name) throw new BadRequestError("El nombre del paciente es requerido");
+    if (!phoneNumber) throw new BadRequestError("El número celular es requerido");
+
     // Una identidad nueva aún no tiene fila para bloquear; serializar su alta por tipo.
     const documentType = await manager.findOne(TipoDocumento, {
-      where: { id: input.documentTypeId, status: true },
+      where: { id: documentTypeId, status: true },
       lock: { mode: "pessimistic_write" },
     });
     if (!documentType)
       throw new NotFoundError("El tipo de documento no existe o está inactivo");
     patient = await manager.findOne(Pacientes, {
-      where,
+      where: { documentNumber },
       lock: { mode: "pessimistic_write" },
     });
     if (patient) return patient;
 
     patient = manager.create(Pacientes, {
-      ...where,
-      name: input.name.trim(),
-      phoneNumber: input.phoneNumber.trim(),
+      documentNumber,
+      documentTypeId,
+      name,
+      phoneNumber,
       email: null,
       address: null,
       agreementId: null,

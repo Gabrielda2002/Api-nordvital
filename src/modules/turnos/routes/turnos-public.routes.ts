@@ -35,13 +35,10 @@ router.get("/sedes/:slug/config", TurnosPublicController.getSedeConfig);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [documentNumber, documentType]
+ *             required: [documentNumber]
  *             properties:
  *               documentNumber:
  *                 type: string
- *               documentType:
- *                 type: integer
- *                 minimum: 1
  *     responses:
  *       200:
  *         description: exists, patient (fullName, documentNumber, phoneNumber, documentTypeId) y activeTurn (ticketToken, ticketCode, status, serviceName, headquarterName) o null
@@ -53,7 +50,10 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  * /turnos/ticket:
  *   post:
  *     summary: Emitir un nuevo ticket digital previa validación de geolocalización
- *     description: Si la identidad no está registrada, crea un paciente activo con documento, nombre y celular. Correo, dirección, convenio e IPS primaria quedan pendientes como null; no modifica el perfil de pacientes existentes.
+ *     description: >-
+ *       Si el documento ya está registrado, se usan sus datos guardados y documentTypeId, name y phoneNumber se ignoran.
+ *       Si no está registrado, se crea un paciente activo y documentTypeId, name y phoneNumber son obligatorios.
+ *       Correo, dirección, convenio e IPS primaria quedan pendientes como null; no modifica el perfil de pacientes existentes.
  *     tags: [Turnos - Público]
  *     requestBody:
  *       required: true
@@ -61,7 +61,7 @@ router.post("/pacientes/verificar", TurnosPublicController.verificarPaciente);
  *         application/json:
  *           schema:
  *             type: object
- *             required: [slug, classification, documentNumber, documentTypeId, name, phoneNumber]
+ *             required: [slug, classification, documentNumber]
  *             properties:
  *               slug:
  *                 type: string

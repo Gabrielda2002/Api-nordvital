@@ -49,6 +49,15 @@ La migración no asignará automáticamente el servicio a sedes ni pisos porque 
 
 **Verificación local:** pruebas focalizadas de catálogo, emisión, colas y tiempo real: 131 aprobadas. Suite completa: 205 aprobadas. `npx tsc --noEmit`, `pnpm build` y `git diff --check`: salida 0. `pnpm m:show` reportó `[X] 174 AddAttentionServiceMetadata1796154977708` aplicada en la base configurada. No ejecuté `pnpm m:run` ni `down` durante esta tarea.
 
+## Extensión vigente — Identificación de paciente sin tipo documental
+
+- [x] Buscar pacientes existentes solo por número de documento en verificación y emisión.
+- [x] Exigir tipo de documento, nombre y celular únicamente al registrar un paciente nuevo.
+- [x] Ignorar tipo, nombre y celular enviados para pacientes ya registrados.
+- [x] Actualizar Swagger de verificación y emisión, y pruebas de ambos caminos.
+
+**Verificación local:** pruebas de emisión y tiempo real: 98 aprobadas. `npx tsc --noEmit`: sin errores. No hay cambios de esquema ni migraciones en esta extensión.
+
 ## Historial — Implementación previa de exclusividad (sustituida)
 
 La [spec](spec.md) y el [plan](plan.md) están aprobados. Ejecutar las unidades en orden; mantener pruebas y documentación con el comportamiento que verifican.

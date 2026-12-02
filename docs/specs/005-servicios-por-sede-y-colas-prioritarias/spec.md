@@ -55,6 +55,8 @@ Permitir que cada sede configure manualmente sus servicios y que cualquier módu
 - **RF-31:** CUANDO un servicio tenga prefijo configurado, EL SISTEMA generará los nuevos códigos de turno usando ese prefijo y el consecutivo diario vigente.
 - **RF-32:** CUANDO un servicio no tenga prefijo configurado, EL SISTEMA conservará los prefijos actuales G para general y P para prioritario.
 - **RF-33:** SI se intenta cambiar el código técnico del servicio reservado de Confirmación de Citas, ENTONCES EL SISTEMA rechazará el cambio.
+- **RF-34:** CUANDO el número de documento corresponda a un paciente registrado, EL SISTEMA lo identificará sin exigir tipo de documento y usará sus datos guardados.
+- **RF-35:** SI el número de documento no corresponde a un paciente registrado, ENTONCES EL SISTEMA exigirá tipo de documento, nombre y celular antes de crear el paciente.
 
 ## Restricciones
 

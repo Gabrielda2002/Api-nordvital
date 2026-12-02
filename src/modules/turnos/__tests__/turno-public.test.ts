@@ -561,7 +561,7 @@ describe("Integración pública de turnos", () => {
         findOne: async (entity: unknown, options: { where: Record<string, unknown>; lock?: { mode: string } }) => {
           if (entity === TurnoClassification) return activeClassification;
           if (entity === Pacientes) {
-            assert.deepEqual(options.where, { documentNumber: "123456", documentTypeId: 1 });
+            assert.deepEqual(options.where, { documentNumber: "123456" });
             assert.equal(options.lock?.mode, "pessimistic_write");
             const previous = gate;
             gate = new Promise<void>((resolve) => { unlock = resolve; });
@@ -631,7 +631,7 @@ describe("Integración pública de turnos", () => {
         if (entity === TurnoClassification) return activeClassification;
         if (entity === Pacientes) {
           patientLookups++;
-          assert.deepEqual(options.where, { documentNumber: input.documentNumber, documentTypeId: 2 });
+          assert.deepEqual(options.where, { documentNumber: input.documentNumber });
           assert.equal(options.lock?.mode, "pessimistic_write");
           return null;
         }
@@ -690,6 +690,69 @@ describe("Integración pública de turnos", () => {
       await assert.rejects(TurnoIssuanceService.issue({ ...input, ...invalid }));
     });
   }
+
+  it("usa el paciente registrado sin exigir tipo, nombre ni celular", async (t) => {
+    const patient = Object.assign(new Pacientes(), { id: 7, documentNumber: "123456", documentTypeId: 1, name: "Registrado", phoneNumber: "3111111111", status: true });
+    const saved: object[] = [];
+    const manager = {
+      findOne: async (entity: unknown, options: { where: Record<string, unknown> }) => {
+        if (entity === TurnoClassification) return activeClassification;
+        if (entity === Pacientes) {
+          assert.deepEqual(options.where, { documentNumber: "123456" });
+          return patient;
+        }
+        if (entity === TipoDocumento) assert.fail("No debe validar tipo para un paciente registrado");
+        if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
+        if (entity === Sedes) return { id: input.headquarterId };
+        if (entity === ServicioAtencion) return { id: input.serviceId, status: true };
+        if (entity === Turno) return null;
+        assert.fail("Entidad inesperada");
+      },
+      find: async () => [{ serviceId: input.serviceId }],
+      create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
+      save: async (entity: object) => {
+        saved.push(entity);
+        if (entity instanceof Turno) entity.id = 9;
+        return entity;
+      },
+    } as unknown as EntityManager;
+    t.mock.method(Turno, "getRepository", () => ({ manager: { transaction: async (_level: string, work: (em: EntityManager) => unknown) => work(manager) } } as unknown as Repository<Turno>));
+    t.mock.method(TurnoQueueService, "getNextDailyNumber", async () => 1);
+
+    const result = await TurnoIssuanceService.issue({
+      headquarterId: input.headquarterId,
+      serviceId: input.serviceId,
+      priority: input.priority,
+      classification: input.classification,
+      documentNumber: "123456",
+    });
+
+    assert.equal(result.turno.patientId, 7);
+    assert.equal(saved.some((entity) => entity instanceof Pacientes), false);
+  });
+
+  it("exige tipo, nombre y celular cuando el paciente no está registrado", async (t) => {
+    const manager = {
+      findOne: async (entity: unknown) => (entity === TurnoClassification ? activeClassification : null),
+      save: async () => assert.fail("No debe guardar sin datos de registro"),
+    } as unknown as EntityManager;
+    t.mock.method(Turno, "getRepository", () => ({ manager: {
+      transaction: async (_level: string, work: (em: EntityManager) => unknown) => work(manager),
+    } } as unknown as Repository<Turno>));
+
+    await assert.rejects(
+      TurnoIssuanceService.issue({ ...input, documentNumber: "999999", documentTypeId: undefined }),
+      BadRequestError,
+    );
+    await assert.rejects(
+      TurnoIssuanceService.issue({ ...input, documentNumber: "999999", name: undefined }),
+      { message: "El nombre del paciente es requerido" },
+    );
+    await assert.rejects(
+      TurnoIssuanceService.issue({ ...input, documentNumber: "999999", phoneNumber: undefined }),
+      { message: "El número celular es requerido" },
+    );
+  });
 
   it("rechaza un tipo documental inactivo antes de registrar un paciente", async (t) => {
     const manager = { findOne: async (entity: unknown) =>

@@ -123,19 +123,15 @@ export class TurnosPublicController {
    */
   static async verificarPaciente(req: Request, res: Response, next: NextFunction) {
     try {
-      const { documentNumber, documentType } = req.body;
+      const { documentNumber } = req.body;
 
       if (!documentNumber || String(documentNumber).trim().length === 0) {
         throw new BadRequestError("El número de documento es requerido");
       }
-      const resolvedDocTypeId = TurnoIssuanceService.resolveDocumentTypeId(documentType);
 
       const paciente = await Pacientes.findOne({
         relations: ["documentRelation"],
-        where: {
-          documentNumber: String(documentNumber).trim(),
-          documentTypeId: resolvedDocTypeId,
-        },
+        where: { documentNumber: String(documentNumber).trim() },
       });
 
       if (!paciente) {
@@ -204,9 +200,6 @@ export class TurnosPublicController {
 
       if (!slug) throw new BadRequestError("El slug de la sede es requerido");
       if (!documentNumber) throw new BadRequestError("El número de documento es requerido");
-      if (!name) throw new BadRequestError("El nombre del paciente es requerido");
-      if (!phoneNumber) throw new BadRequestError("El número celular es requerido");
-      const resolvedDocTypeId = TurnoIssuanceService.resolveDocumentTypeId(documentTypeId);
 
       // 1. Obtener configuración de sede
       const config = await TurnoSedeConfig.findOne({
@@ -230,9 +223,9 @@ export class TurnosPublicController {
         priority: priority === TurnoPriority.PRIORITARIO ? TurnoPriority.PRIORITARIO : TurnoPriority.GENERAL,
         classification,
         documentNumber: String(documentNumber).trim(),
-        documentTypeId: resolvedDocTypeId,
-        name: String(name),
-        phoneNumber: String(phoneNumber),
+        documentTypeId,
+        name: name == null ? undefined : String(name),
+        phoneNumber: phoneNumber == null ? undefined : String(phoneNumber),
       });
 
       if (!created) {
