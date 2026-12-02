@@ -22,6 +22,7 @@ export async function getReportSatisfactionRows(
     .leftJoinAndSelect("survey.municipioRelation", "municipio")
     .leftJoinAndSelect("survey.specialPopulationRelation", "specialPopulation")
     .leftJoinAndSelect("survey.attentionServiceRelation", "attentionService")
+    .leftJoinAndSelect("survey.userRelation", "usuario")
     .orderBy("survey.createdAt", "DESC");
 
   if (dateStart && dateEnd) {
@@ -60,6 +61,7 @@ export async function getReportSatisfactionRows(
     Calificacion_servicio_cliente: s.customerServiceRating,
     Experiencia_global: s.globalExperience,
     Recomendaria_ips: s.wouldRecommend,
+    Registrado_por: `${s.userRelation?.name ?? ""} ${s.userRelation?.lastName ?? ""}`.trim() || "N/A",
   }));
 
   return rows;

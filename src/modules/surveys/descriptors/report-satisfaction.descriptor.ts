@@ -30,6 +30,7 @@ export const satisfactionReport: ReportDescriptor<ReportSatisfactionFilters> = {
     { key: "Calificacion_servicio_cliente", label: "CALIFICACIÓN ATENCIÓN DEL PERSONAL DE SERVICIO AL CLIENTE", width: 24 },
     { key: "Experiencia_global", label: "EXPERIENCIA GLOBAL CON LOS SERVICIOS DE SALUD DE LA IPS", width: 24 },
     { key: "Recomendaria_ips", label: "¿RECOMENDARÍA A SUS FAMILIARES Y AMIGOS A NORDVITAL IPS?", width: 24 },
+    { key: "Registrado_por", label: "REGISTRADO POR (NOMBRE Y APELLIDO)", width: 32 },
   ],
   header: { kind: "simple", style: "success", fontSize: 10, rowHeight: 45 },
   fetchRows: getReportSatisfactionRows,

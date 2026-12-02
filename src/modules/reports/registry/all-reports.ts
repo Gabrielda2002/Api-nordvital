@@ -16,7 +16,7 @@ import { demandInducedReport } from "@modules/demand-induced/descriptors/report-
 
 export const ALL_REPORTS: ReportDescriptor<any>[] = [
     pqrsdfReport,
-    satisfactionReport,
+    satisfactionReport, 
     assistantsReport,
     breakesActiveReport,
     biometricReport,
