@@ -30,6 +30,8 @@ Formas de respuesta:
 - Clasificación: `{ id, code, name, isActive }`.
 - Módulo: agrega `floorId: number | null`; no se agrega un objeto `floor` para no duplicar la fuente.
 - Configuración de sede: agrega `isFloorRoutingEnabled: boolean`.
+- `GET /turnos/atencion/opciones`: restringe módulos, sesiones activas, asignaciones y configuración pública a la sede del usuario autenticado. Cada módulo incluye `floorId` y `floor: { id, code, name } | null`.
+- `GET /turnos/atencion/estado-actual`: `session.modulo` incluye el objeto `floor: { id, code, name } | null`, además de `floorId`.
 
 Errores esperados: `400` para datos inválidos, `404` para sede, piso, servicio o clasificación inexistente, `409` para duplicados y bloqueos por sesiones o turnos sin resolver.
 

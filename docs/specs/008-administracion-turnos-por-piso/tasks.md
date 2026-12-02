@@ -51,3 +51,14 @@
 - Archivos nuevos: `turno-floor-admin.service.ts`, `turno-classification-admin.service.ts`, `turno-admin-floors.test.ts`.
 - Archivos modificados: `turnos-admin.controller.ts`, `turnos-admin.routes.ts`, `package.json` (registro de la nueva suite).
 - Sin cambios de entidades ni de esquema.
+
+## Extensión vigente — Opciones de sesión limitadas por sede y piso visible
+
+- [x] Resolver la sede del usuario autenticado y limitar las opciones de atención a esa sede.
+- [x] Filtrar por sede módulos activos, sesiones activas, asignaciones de servicios y configuración pública.
+- [x] Incluir `floorId` y el resumen `floor: { id, code, name } | null` en cada módulo disponible.
+- [x] Incluir el resumen del piso de la sesión activa en `estado-actual`.
+- [x] Rechazar la consulta de opciones si el usuario no existe o está inactivo.
+- [x] Actualizar contrato SDD, Swagger y pruebas de regresión.
+
+**Verificación local:** 3 pruebas focalizadas de opciones/estado: aprobadas. Suite completa: 205 pruebas aprobadas. `npx tsc --noEmit`, `pnpm build` y `git diff --check`: salida 0. No hay cambios de esquema ni migraciones asociados a esta extensión.

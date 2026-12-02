@@ -21,9 +21,9 @@ router.use(authorizeRoles([ROLE_IDS.ADMINISTRADOR, ROLE_IDS.RADICADOR]));
  *     responses:
  *       200:
  *         description: >-
- *          Módulos activos con su disponibilidad y servicios activos agrupados por sede en servicesByHeadquarter.
- *          Cada módulo incluye headquarterSlug, tomado de la configuración pública habilitada de su sede;
- *          es null cuando la sede no tiene configuración pública habilitada.
+ *          Módulos activos de la sede del usuario con su disponibilidad, floorId y el resumen floor
+ *          ({ id, code, name } o null). services y servicesByHeadquarter solo incluyen servicios
+ *          habilitados para esa sede. Cada módulo incluye headquarterSlug, null si no hay configuración pública habilitada.
  */
 router.get("/opciones", TurnosAtencionController.getOpcionesSesion);
 
@@ -87,6 +87,7 @@ router.post("/sesion/cerrar", TurnosAtencionController.cerrarSesion);
  *       200:
  *         description: >-
  *           Cola del día por sede, piso y servicios de la sesión, con prioritarios primero.
+ *           session.modulo incluye floorId y floor ({ id, code, name } o null).
  *           pendingQueue incluye turnoId, servicio y classification (code, name o null).
  *           pendingQueueByClassification contiene los totales para filtrar sin cambiar el orden.
  *           callHistory incluye una fila por turno llamado en el módulo, con callCount y lastCalledAt.

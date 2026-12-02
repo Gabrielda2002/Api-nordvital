@@ -23,6 +23,7 @@ import { TurnoTracking } from "../entities/TurnoTracking";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
 import { TurnoAttentionPanelService } from "../services/turno-attention-panel.service";
+import { Usuarios } from "../../auth/entities/usuarios";
 
 export class TurnosAtencionController {
   static async getOpcionesSesion(
@@ -34,20 +35,37 @@ export class TurnosAtencionController {
       const userId = Number(req.user?.id);
       if (!userId) throw new UnauthorizedError("Usuario no autenticado");
 
+      const user = await Usuarios.findOne({
+        where: { id: userId, status: true },
+        select: ["headquarters"],
+      });
+      if (!user) {
+        throw new UnauthorizedError("Usuario no encontrado o inactivo");
+      }
+
       const [modules, services, siteAssignments, publicConfigs] =
         await Promise.all([
           ModuloAtencion.find({
-            where: { isActive: true },
-            relations: ["headquarter"],
-            order: { headquarterId: "ASC", code: "ASC" },
+            where: {
+              headquarterId: user.headquarters,
+              isActive: true,
+            },
+            relations: ["headquarter", "floor"],
+            order: { code: "ASC" },
           }),
           ServicioAtencion.find({
             where: { status: true },
             order: { name: "ASC" },
           }),
-          TurnoSedeServicio.find({ select: ["headquarterId", "serviceId"] }),
+          TurnoSedeServicio.find({
+            where: { headquarterId: user.headquarters },
+            select: ["headquarterId", "serviceId"],
+          }),
           TurnoSedeConfig.find({
-            where: { isEnabled: true },
+            where: {
+              headquarterId: user.headquarters,
+              isEnabled: true,
+            },
             select: ["headquarterId", "slug"],
           }),
         ]);
@@ -57,7 +75,10 @@ export class TurnosAtencionController {
         ),
       );
       const activeSessions = await SesionAtencion.find({
-        where: { isActive: true },
+        where: {
+          headquarterId: user.headquarters,
+          isActive: true,
+        },
       });
       const occupiedModuleIds = new Set(
         activeSessions
@@ -73,6 +94,8 @@ export class TurnosAtencionController {
           headquarterName: module.headquarter?.name,
           code: module.code,
           name: module.name,
+          floorId: module.floorId ?? null,
+          floor: TurnoFloorRoutingService.describeFloor(module.floor),
           isAvailable: !occupiedModuleIds.has(module.id),
         })),
         services: services.map(({ id, name }) => ({ id, name })),
@@ -325,6 +348,7 @@ export class TurnosAtencionController {
         where: { userId, isActive: true },
         relations: [
           "modulo",
+          "modulo.floor",
           "serviciosAsignados",
           "serviciosAsignados.service",
         ],
@@ -399,6 +423,9 @@ export class TurnosAtencionController {
             code: sesion.modulo?.code,
             name: sesion.modulo?.name,
             floorId,
+            floor: TurnoFloorRoutingService.describeFloor(
+              sesion.modulo?.floor,
+            ),
           },
           services: sesion.serviciosAsignados.map((s) => ({
             id: s.serviceId,

@@ -2,7 +2,7 @@ import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Module } from "node:module";
 import { Request, Response, NextFunction } from "express";
-import { DataSource, EntityManager, FindManyOptions, FindOptionsWhere } from "typeorm";
+import { DataSource, EntityManager, FindManyOptions, FindOneOptions, FindOptionsWhere } from "typeorm";
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoClassification } from "../entities/TurnoClassification";
 import { TurnoFloor } from "../entities/TurnoFloor";
@@ -14,6 +14,7 @@ import { ModuloAtencion } from "../entities/ModuloAtencion";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Sedes } from "../../catalog/entities/sedes";
 import { TipoDocumento } from "../../catalog/entities/tipo-documento";
+import { Usuarios } from "../../auth/entities/usuarios";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
@@ -22,7 +23,12 @@ import { TurnoServiceCoverageService } from "../services/turno-service-coverage.
 import { TurnoAttentionPanelService } from "../services/turno-attention-panel.service";
 import { TurnoDayService } from "../services/turno-day.service";
 import { TurnoTvService } from "../services/turno-tv.service";
-import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
+import {
+  BadRequestError,
+  ConflictError,
+  NotFoundError,
+  UnauthorizedError,
+} from "@core/utils/custom-errors";
 
 // Aislar el servidor HTTP: estas pruebas no abren puertos ni conectan a la base de datos.
 const events: Array<{ room: string; event: string; payload: Record<string, unknown> }> = [];
@@ -838,7 +844,13 @@ describe("Eventos de integración pública", () => {
     const session = Object.assign(new SesionAtencion(), {
       headquarterId: 4,
       moduloId: 8,
-      modulo: { id: 8, code: "M8", name: "Módulo 8", floorId: 22 },
+      modulo: {
+        id: 8,
+        code: "M8",
+        name: "Módulo 8",
+        floorId: 22,
+        floor: { id: 22, code: "P2", name: "Piso 2" },
+      },
       serviciosAsignados: [{ serviceId: 2, service: { name: "Medicina" } }],
     });
     const turns = [
@@ -847,7 +859,13 @@ describe("Eventos de integración pública", () => {
       Object.assign(new Turno(), { id: 3, ticketToken: "private-3", ticketCode: "G-003", headquarterId: 4, serviceId: 2, status: TurnoStatus.PENDIENTE, priority: TurnoPriority.GENERAL, createdAt: new Date(now.getTime() - 30000), patient: { name: "Paciente general dos", documentNumber: "secret" }, service: { name: "Medicina" } }),
     ];
     const expectedCodes = ["P-001", "G-002", "G-003"];
-    t.mock.method(SesionAtencion, "findOne", async () => session);
+    t.mock.method(SesionAtencion, "findOne", async (options: FindOneOptions<SesionAtencion>) => {
+      assert.ok(
+        Array.isArray(options.relations) &&
+          options.relations.includes("modulo.floor"),
+      );
+      return session;
+    });
     t.mock.method(TurnoSedeConfig, "findOne", async () => ({ isFloorRoutingEnabled: true }));
     const callHistory = [{ turnoId: 17, ticketCode: "G-017", callCount: 3, lastCalledAt: now }];
     t.mock.method(TurnoAttentionPanelService, "getCallHistory", async (headquarterId: number, moduloId: number) => {
@@ -873,6 +891,10 @@ describe("Eventos de integración pública", () => {
       { classification: { code: "AUTORIZACIONES", name: "Autorizaciones" }, pendingCount: 2 },
       { classification: null, pendingCount: 1 },
     ]);
+    assert.deepEqual(
+      (harness.body.session as { modulo: { floor: unknown } }).modulo.floor,
+      { id: 22, code: "P2", name: "Piso 2" },
+    );
     assert.deepEqual(harness.body.callHistory, callHistory);
   });
 
@@ -932,30 +954,69 @@ describe("Eventos de integración pública", () => {
   });
 
   it("expone módulos disponibles, servicios activos y slug público de la sede como opciones", async (t) => {
-    t.mock.method(ModuloAtencion, "find", async () => [
-      { id: 1, headquarterId: 4, code: "M1", name: "Módulo 1", isActive: true, headquarter: { name: "Sede Norte" } },
-      { id: 2, headquarterId: 5, code: "M2", name: "Módulo 2", isActive: true, headquarter: { name: "Sede Sur" } },
-    ]);
+    t.mock.method(Usuarios, "findOne", async () => ({ headquarters: 4 }));
+    t.mock.method(ModuloAtencion, "find", async (options: FindManyOptions<ModuloAtencion>) => {
+      assert.deepEqual(options.where, { headquarterId: 4, isActive: true });
+      assert.deepEqual(options.relations, ["headquarter", "floor"]);
+      return [{
+        id: 1,
+        headquarterId: 4,
+        code: "M1",
+        name: "Módulo 1",
+        floorId: 22,
+        floor: { id: 22, code: "P2", name: "Piso 2" },
+        isActive: true,
+        headquarter: { name: "Sede Norte" },
+      }];
+    });
     t.mock.method(ServicioAtencion, "find", async () => [{ id: 8, name: "Medicina", status: true }]);
-    t.mock.method(SesionAtencion, "find", async () => [{ userId: 9, moduloId: 2, isActive: true }]);
-    t.mock.method(TurnoSedeServicio, "find", async () => [{ headquarterId: 4, serviceId: 8 }]);
-    t.mock.method(TurnoSedeConfig, "find", async () => [{ headquarterId: 4, slug: "sede-norte" }]);
+    t.mock.method(SesionAtencion, "find", async (options: FindManyOptions<SesionAtencion>) => {
+      assert.deepEqual(options.where, { headquarterId: 4, isActive: true });
+      return [{ userId: 9, moduloId: 1, isActive: true }];
+    });
+    t.mock.method(TurnoSedeServicio, "find", async (options: FindManyOptions<TurnoSedeServicio>) => {
+      assert.deepEqual(options.where, { headquarterId: 4 });
+      return [{ headquarterId: 4, serviceId: 8 }];
+    });
+    t.mock.method(TurnoSedeConfig, "find", async (options: FindManyOptions<TurnoSedeConfig>) => {
+      assert.deepEqual(options.where, { headquarterId: 4, isEnabled: true });
+      return [{ headquarterId: 4, slug: "sede-norte" }];
+    });
     const harness = responseHarness();
 
     await TurnosAtencionController.getOpcionesSesion({ user: { id: 3 } } as unknown as Request, harness.response, harness.next);
 
     assert.deepEqual(harness.errors, []);
     const modules = harness.body.modules as Array<Record<string, unknown>>;
+    assert.equal(modules.length, 1);
     assert.equal(modules[0].headquarterSlug, "sede-norte");
-    assert.equal(modules[1].headquarterSlug, null);
-    assert.equal(modules[0].isAvailable, true);
-    assert.equal(modules[1].isAvailable, false);
+    assert.equal(modules[0].isAvailable, false);
+    assert.equal(modules[0].floorId, 22);
+    assert.deepEqual(modules[0].floor, { id: 22, code: "P2", name: "Piso 2" });
     assert.equal("isPriority" in modules[0], false);
     assert.deepEqual(harness.body.services, [{ id: 8, name: "Medicina" }]);
     assert.deepEqual(harness.body.servicesByHeadquarter, [
       { headquarterId: 4, services: [{ id: 8, name: "Medicina" }] },
-      { headquarterId: 5, services: [] },
     ]);
+  });
+
+  it("rechaza opciones de sesión si el usuario ya no existe o está inactivo", async (t) => {
+    t.mock.method(Usuarios, "findOne", async () => null);
+    const modules = t.mock.method(
+      ModuloAtencion,
+      "find",
+      async () => assert.fail("No debe consultar módulos"),
+    );
+    const harness = responseHarness();
+
+    await TurnosAtencionController.getOpcionesSesion(
+      { user: { id: 3 } } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.ok(harness.errors[0] instanceof UnauthorizedError);
+    assert.equal(modules.mock.callCount(), 0);
   });
 
   for (const priority of [TurnoPriority.GENERAL, TurnoPriority.PRIORITARIO]) {

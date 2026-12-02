@@ -70,6 +70,8 @@ Permitir que la operación configure desde la API administrativa los pisos, las 
 - **RF-37:** CUANDO se modifique la configuración de sede, piso u oferta, EL SISTEMA notificará a las sesiones de la sede.
 - **RF-38:** EL SISTEMA interpretará las franjas en la hora local de la operación.
 - **RF-39:** EL SISTEMA restringirá las escrituras al rol Administrador.
+- **RF-40:** CUANDO un usuario autenticado consulte las opciones para iniciar atención, EL SISTEMA devolverá únicamente los módulos, sesiones activas, servicios asignados y configuración pública de su sede, e incluirá el piso de cada módulo.
+- **RF-41:** CUANDO se consulte el estado de la sesión activa, EL SISTEMA devolverá el piso asociado al módulo junto con su identificador, código y nombre.
 
 ## Escenarios de prueba clave
 
@@ -92,6 +94,8 @@ Permitir que la operación configure desde la API administrativa los pisos, las 
 | Habilitar el enrutamiento con turnos pendientes del día operativo actual en la sede | Se rechaza y el modo sigue deshabilitado. |
 | Habilitar el enrutamiento con turnos pendientes solo de días anteriores | Se permite si se cumplen los demás requisitos. |
 | Deshabilitar el enrutamiento sin turnos sin resolver | Se permite y se conservan pisos, ofertas y asignaciones. |
+| Consultar opciones de atención desde una sede distinta a la del usuario | No se exponen módulos, servicios ni sesiones de otras sedes. |
+| Consultar opciones o estado con un módulo en un piso | El módulo incluye `floorId` y `floor: { id, code, name }`; si no tiene piso, `floor` es `null`. |
 
 ## Dependencias y pendientes
 
