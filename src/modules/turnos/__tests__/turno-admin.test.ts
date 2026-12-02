@@ -20,6 +20,7 @@ const appStub = new Module(appPath);
 appStub.exports = { io: null };
 require.cache[appPath] = appStub;
 const { TurnoSocketService } = require("../services/turno-socket.service") as typeof import("../services/turno-socket.service");
+const { TurnoAnnouncementAudioService } = require("../services/turno-announcement-audio.service") as typeof import("../services/turno-announcement-audio.service");
 const { TurnosAdminController } = require("../controllers/turnos-admin.controller") as typeof import("../controllers/turnos-admin.controller");
 if (previousApp) require.cache[appPath] = previousApp;
 else delete require.cache[appPath];
@@ -89,6 +90,74 @@ describe("Administración de servicios por sede y módulos", () => {
     );
 
     assert.ok(harness.errors[0] instanceof NotFoundError);
+  });
+
+  it("regenera el audio de destino cuando cambia el nombre del módulo", async (t) => {
+    // El módulo previo y el de la transacción son objetos distintos: el
+    // controlador compara ambos nombres para decidir si regenera el audio.
+    const previous = Object.assign(new ModuloAtencion(), {
+      id: 4, headquarterId: 1, code: "M4", name: "Módulo 4", isActive: true,
+    });
+    const current = Object.assign(new ModuloAtencion(), {
+      id: 4, headquarterId: 1, code: "M4", name: "Módulo 4", isActive: true,
+    });
+    t.mock.method(ModuloAtencion, "findOne", async () => previous);
+    const manager = {
+      findOne: async (entity: unknown) => entity === Sedes ? { id: 1 } : entity === ModuloAtencion ? current : null,
+      save: async (entity: object) => entity,
+    } as unknown as EntityManager;
+    t.mock.method(ModuloAtencion, "getRepository", () => ({ manager: {
+      transaction: async (_isolation: string, work: (transactionManager: EntityManager) => unknown) => work(manager),
+    } } as unknown as Repository<ModuloAtencion>));
+    const generadas: { id: number; name: string }[] = [];
+    t.mock.method(TurnoAnnouncementAudioService, "enqueue", async (id: number, name: string) => {
+      generadas.push({ id, name });
+      return "READY";
+    });
+    t.mock.method(TurnoSocketService, "notificarCambioSesiones", async () => undefined);
+
+    const harness = responseHarness();
+    await TurnosAdminController.updateModulo(
+      { params: { id: "4" }, body: { name: "Recepción principal" } } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual(generadas, [{ id: 4, name: "Recepción principal" }]);
+  });
+
+  it("no regenera el audio de destino si el nombre del módulo no cambia", async (t) => {
+    const previous = Object.assign(new ModuloAtencion(), {
+      id: 4, headquarterId: 1, code: "M4", name: "Módulo 4", isActive: true,
+    });
+    const current = Object.assign(new ModuloAtencion(), {
+      id: 4, headquarterId: 1, code: "M4", name: "Módulo 4", isActive: true,
+    });
+    t.mock.method(ModuloAtencion, "findOne", async () => previous);
+    const manager = {
+      findOne: async (entity: unknown) => entity === Sedes ? { id: 1 } : entity === ModuloAtencion ? current : null,
+      save: async (entity: object) => entity,
+    } as unknown as EntityManager;
+    t.mock.method(ModuloAtencion, "getRepository", () => ({ manager: {
+      transaction: async (_isolation: string, work: (transactionManager: EntityManager) => unknown) => work(manager),
+    } } as unknown as Repository<ModuloAtencion>));
+    const generadas: { id: number; name: string }[] = [];
+    t.mock.method(TurnoAnnouncementAudioService, "enqueue", async (id: number, name: string) => {
+      generadas.push({ id, name });
+      return "READY";
+    });
+    t.mock.method(TurnoSocketService, "notificarCambioSesiones", async () => undefined);
+
+    const harness = responseHarness();
+    await TurnosAdminController.updateModulo(
+      { params: { id: "4" }, body: { isActive: false } } as unknown as Request,
+      harness.response,
+      harness.next,
+    );
+
+    assert.deepEqual(harness.errors, []);
+    assert.deepEqual(generadas, []);
   });
 });
 

@@ -13,6 +13,8 @@ import { TurnoServiceCatalogService } from "../services/turno-service-catalog.se
 import { TurnoClassificationAdminService } from "../services/turno-classification-admin.service";
 import { parseBooleanFlag } from "@core/utils/boolean-helper";
 import { TurnoSocketService } from "../services/turno-socket.service";
+import { TurnoAnnouncementAudioService } from "../services/turno-announcement-audio.service";
+import { TurnoAudioStatus } from "../constants/turno-announcement-audio";
 
 export class TurnosAdminController {
   static async listServicios(_req: Request, res: Response, next: NextFunction) {
@@ -203,6 +205,10 @@ export class TurnosAdminController {
           name: m.name,
           floorId: m.floorId ?? null,
           isActive: m.isActive,
+          announcementAudioStatus: TurnoAnnouncementAudioService.getStatus(m),
+          announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+            m.announcementAudioKey,
+          ),
         }))
       );
     } catch (error) {
@@ -241,6 +247,10 @@ export class TurnosAdminController {
       await validateEntity(modulo);
       await modulo.save();
       await TurnoSocketService.notificarCambioSesiones(modulo.headquarterId);
+      // El audio del destino se genera en segundo plano, nunca durante un llamado.
+      void TurnoAnnouncementAudioService.enqueue(modulo.id, modulo.name).catch(
+        () => undefined,
+      );
 
       return res.status(201).json({
         message: "Módulo creado con éxito",
@@ -300,10 +310,55 @@ export class TurnosAdminController {
         return manager.save(currentModulo);
       });
       await TurnoSocketService.notificarCambioSesiones(modulo.headquarterId);
+      if (modulo.name !== existingModulo.name) {
+        // Solo se regenera el audio cuando cambió el nombre del destino.
+        void TurnoAnnouncementAudioService.enqueue(modulo.id, modulo.name).catch(
+          () => undefined,
+        );
+      }
 
       return res.json({
         message: "Módulo actualizado con éxito",
         modulo,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Regenera el audio de destino de un módulo, aunque el nombre no haya cambiado.
+   */
+  static async regenerarModuloAudio(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new BadRequestError("El ID del módulo no es válido");
+      }
+
+      const modulo = await ModuloAtencion.findOne({ where: { id } });
+      if (!modulo) throw new NotFoundError("Módulo no encontrado");
+
+      const status = await TurnoAnnouncementAudioService.enqueue(
+        modulo.id,
+        modulo.name,
+        true,
+      );
+      const updated = await ModuloAtencion.findOne({ where: { id } });
+
+      return res.json({
+        message:
+          status === TurnoAudioStatus.READY
+            ? "Audio de destino generado con éxito"
+            : "No se pudo generar el audio de destino",
+        status,
+        announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+          updated?.announcementAudioKey ?? null,
+        ),
       });
     } catch (error) {
       next(error);

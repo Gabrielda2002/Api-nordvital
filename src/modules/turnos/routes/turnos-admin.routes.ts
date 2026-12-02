@@ -522,6 +522,36 @@ router.put("/modulos/:id", administrador, TurnosAdminController.updateModulo);
 
 /**
  * @swagger
+ * /turnos/admin/modulos/{id}/audio:
+ *   post:
+ *     summary: Regenerar el audio de destino de un módulo
+ *     description: >
+ *       Genera con Piper el audio que la TV reproduce al anunciar el turno
+ *       ("pasar a <nombre del módulo>"). Se ejecuta aunque el nombre no haya
+ *       cambiado. Si la generación falla, el módulo queda con estado FAILED
+ *       y la TV anuncia solo el código del turno.
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Resultado de la generación
+ *       404:
+ *         description: Módulo no encontrado
+ */
+router.post(
+  "/modulos/:id/audio",
+  administrador,
+  TurnosAdminController.regenerarModuloAudio,
+);
+
+/**
+ * @swagger
  * /turnos/admin/kpis:
  *   get:
  *     summary: Obtener indicadores clave de rendimiento (KPIs) y métricas de turnos
