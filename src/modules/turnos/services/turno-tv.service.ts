@@ -1,6 +1,6 @@
 import { TurnoStatus } from "../entities/Turno";
 import { TurnoTracking } from "../entities/TurnoTracking";
-import { TurnoAnnouncementAudioService } from "./turno-announcement-audio.service";
+import { TurnoAnnouncementAudioService, type AudioRequest } from "./turno-announcement-audio.service";
 
 export class TurnoTvService {
   static getPatientDisplayName(name?: string | null): string {
@@ -16,6 +16,7 @@ export class TurnoTvService {
     headquarterId: number,
     { start, end }: { start: Date; end: Date },
     floorId?: number | null,
+    request?: AudioRequest,
   ) {
     const query = TurnoTracking.createQueryBuilder("tracking")
       .innerJoin("tracking.turno", "turno")
@@ -71,6 +72,7 @@ export class TurnoTvService {
       moduloName: modulo?.name ?? "",
       announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
         modulo?.announcementAudioKey ?? null,
+        request,
       ),
       calledAt: createdAt,
     }));

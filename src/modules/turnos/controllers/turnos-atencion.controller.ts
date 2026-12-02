@@ -626,6 +626,7 @@ export class TurnosAtencionController {
           moduloName: sesion.modulo?.name || "",
           announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
             sesion.modulo?.announcementAudioKey ?? null,
+            req,
           ),
           userName: sesion.user?.name || "",
           serviceName: claimed.service?.name || "",
@@ -727,6 +728,7 @@ export class TurnosAtencionController {
           moduloName: sesion.modulo?.name || "",
           announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
             sesion.modulo?.announcementAudioKey ?? null,
+            req,
           ),
           userName: sesion.user?.name || "",
           serviceName: turno.service?.name || "",

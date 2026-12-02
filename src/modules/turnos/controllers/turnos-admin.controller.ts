@@ -208,6 +208,7 @@ export class TurnosAdminController {
           announcementAudioStatus: TurnoAnnouncementAudioService.getStatus(m),
           announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
             m.announcementAudioKey,
+            req,
           ),
         }))
       );
@@ -358,6 +359,7 @@ export class TurnosAdminController {
         status,
         announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
           updated?.announcementAudioKey ?? null,
+          req,
         ),
       });
     } catch (error) {

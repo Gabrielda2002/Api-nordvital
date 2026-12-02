@@ -581,7 +581,12 @@ export class TurnosPublicController {
           }),
           select: ["id", "ticketCode", "priority", "createdAt", "queueEnteredAt"],
         }),
-        TurnoTvService.getRecentCalls(config.headquarterId, range, floor?.id ?? null),
+        TurnoTvService.getRecentCalls(
+          config.headquarterId,
+          range,
+          floor?.id ?? null,
+          req,
+        ),
       ]);
       // Es una vista cronológica para TV, no un orden global de despacho entre colas.
       // La antigüedad en destino empieza con la transferencia, no con la emisión.
@@ -608,6 +613,7 @@ export class TurnosPublicController {
           moduloName: t.currentModulo?.name || "",
           announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
             t.currentModulo?.announcementAudioKey ?? null,
+            req,
           ),
           advisorName: t.currentUser?.name || "",
           serviceName: t.service?.name || "",

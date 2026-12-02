@@ -61,6 +61,7 @@ El backend genera el audio del destino con Piper cuando se crea o cambia el nomb
 - **RF-15:** EL SISTEMA no guardará ni enviará fuera del servidor el texto de los destinos más allá de lo necesario para la generación.
 - **RF-16:** CUANDO cambie el nombre de un módulo, EL SISTEMA eliminará el audio anterior solo si ningún otro módulo lo referencia, porque los módulos con el mismo nombre comparten archivo.
 - **RF-17:** EL SISTEMA incluirá un comando que elimine los audios que no referencia ningún módulo, incluidos los archivos temporales de una generación interrumpida.
+- **RF-18:** CUANDO el sistema entregue la URL del audio, EL SISTEMA la construirá con el host y el protocolo por los que el cliente llegó a la API, de modo que no dependa de una variable de entorno mal configurada.
 
 ## Decisiones aprobadas
 

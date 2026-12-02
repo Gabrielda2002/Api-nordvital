@@ -75,6 +75,18 @@ describe("Texto y nombre de archivo del audio de destino", () => {
       "http://localhost:3600/audio/turnos/voz-de-prueba-abc.wav",
     );
   });
+
+  it("deriva la URL pública del host por el que llegó la petición", () => {
+    const request = {
+      protocol: "https",
+      get: (name: string) =>
+        name === "host" ? "api.nordvitalips.com" : undefined,
+    };
+    assert.equal(
+      TurnoAnnouncementAudioService.getPublicUrl("voz-de-prueba-abc.wav", request),
+      "https://api.nordvitalips.com/audio/turnos/voz-de-prueba-abc.wav",
+    );
+  });
 });
 
 describe("Generación del audio de destino", () => {

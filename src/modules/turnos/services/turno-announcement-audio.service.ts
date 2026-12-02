@@ -15,6 +15,14 @@ export type TurnoAudioRunner = (options: {
   outputPath: string;
 }) => Promise<void>;
 
+/**
+ * Petición HTTP mínima para deducir el host público del audio.
+ */
+export interface AudioRequest {
+  protocol: string;
+  get(name: string): string | undefined;
+}
+
 const runPiper: TurnoAudioRunner = ({ bin, args, input, timeoutMs }) =>
   new Promise<void>((resolve, reject) => {
     const child = spawn(bin, args, { stdio: ["pipe", "ignore", "pipe"] });
@@ -105,12 +113,25 @@ export class TurnoAnnouncementAudioService {
   }
 
   /**
+   * Base pública del audio. Si viene la petición, se usa el host por el que
+   * el cliente llegó a la API: así la URL nunca depende de una variable mal
+   * configurada. Sin petición se usa el valor deTURNO_AUDIO_BASE_URL.
+   */
+  private static resolveBaseUrl(request?: AudioRequest): string {
+    const configured = config.turnoAudio.baseUrl.replace(/\/+$/, "");
+    if (!request) return configured;
+    const host = request.get("host");
+    if (!host) return configured;
+    const protocol = request.protocol === "https" ? "https" : "http";
+    return `${protocol}://${host}/audio/turnos`;
+  }
+
+  /**
    * URL pública del audio, o null si no hay audio disponible.
    */
-  static getPublicUrl(key?: string | null): string | null {
+  static getPublicUrl(key?: string | null, request?: AudioRequest): string | null {
     if (!key || !this.isEnabled()) return null;
-    const base = config.turnoAudio.baseUrl.replace(/\/+$/, "");
-    return `${base}/${key}`;
+    return `${this.resolveBaseUrl(request)}/${key}`;
   }
 
   /**
