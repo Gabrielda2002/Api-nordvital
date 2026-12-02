@@ -15,6 +15,8 @@ export interface TurnoLlamadoEventPayload {
   priority: TurnoPriority;
   moduloCode: string;
   moduloName: string;
+  /** Audio del destino generado con Piper, o null si no está disponible. */
+  announcementAudioUrl?: string | null;
   userName: string;
   serviceName: string;
   callCount: number;

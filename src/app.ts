@@ -99,6 +99,20 @@ const spects = swaggerJsDoc(options)
 
 app.use(config.server.apiPrefix, routes);
 
+// * Audio de destinos generado con Piper para las pantallas de turnos.
+// * Los nombres de archivo son inmutables (hash del texto), así que se cachean.
+if (config.turnoAudio.enabled && config.turnoAudio.outputDir) {
+  app.use(
+    "/audio/turnos",
+    express.static(config.turnoAudio.outputDir, {
+      immutable: true,
+      maxAge: "1y",
+      fallthrough: false,
+      index: false,
+    }),
+  );
+}
+
 // * Swagger UI - Solo disponible en desarrollo y testing
 if (!config.server.isProduction) {
   app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(spects));

@@ -18,6 +18,7 @@ import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoIssuanceService } from "../services/turno-issuance.service";
 import { TurnoServiceCoverageService } from "../services/turno-service-coverage.service";
 import { TurnoTvService } from "../services/turno-tv.service";
+import { TurnoAnnouncementAudioService } from "../services/turno-announcement-audio.service";
 import { TurnoClassification } from "../entities/TurnoClassification";
 import { TurnoFloor } from "../entities/TurnoFloor";
 import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
@@ -557,7 +558,12 @@ export class TurnosPublicController {
           priority: true,
           status: true,
           calledAt: true,
-          currentModulo: { id: true, code: true, name: true },
+          currentModulo: {
+            id: true,
+            code: true,
+            name: true,
+            announcementAudioKey: true,
+          },
           currentUser: { id: true, name: true },
           service: { id: true, name: true },
           patient: { id: true, name: true },
@@ -600,6 +606,9 @@ export class TurnosPublicController {
           status: t.status,
           moduloCode: t.currentModulo?.code || "",
           moduloName: t.currentModulo?.name || "",
+          announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+            t.currentModulo?.announcementAudioKey ?? null,
+          ),
           advisorName: t.currentUser?.name || "",
           serviceName: t.service?.name || "",
           calledAt: t.calledAt,

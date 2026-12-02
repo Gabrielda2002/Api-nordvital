@@ -17,3 +17,6 @@ dist/
 /inventory-agent/dist
 .atl
 .playwright-mcp/
+
+# Audio de destinos generado con Piper
+storage/

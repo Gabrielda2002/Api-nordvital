@@ -1,5 +1,6 @@
 import { TurnoStatus } from "../entities/Turno";
 import { TurnoTracking } from "../entities/TurnoTracking";
+import { TurnoAnnouncementAudioService } from "./turno-announcement-audio.service";
 
 export class TurnoTvService {
   static getPatientDisplayName(name?: string | null): string {
@@ -28,6 +29,7 @@ export class TurnoTvService {
         "modulo.id",
         "modulo.code",
         "modulo.name",
+        "modulo.announcementAudioKey",
         "patient.id",
         "patient.name",
       ])
@@ -67,6 +69,9 @@ export class TurnoTvService {
       patientDisplayName: this.getPatientDisplayName(turno.patient?.name),
       moduloCode: modulo?.code ?? "",
       moduloName: modulo?.name ?? "",
+      announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+        modulo?.announcementAudioKey ?? null,
+      ),
       calledAt: createdAt,
     }));
   }

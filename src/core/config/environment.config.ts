@@ -74,6 +74,23 @@ class EnvironmentConfig {
     ssoTokenExpiry: 300, // 5 minutes in seconds
   };
 
+  /**
+   * Locución de destinos con Piper. Todo es opcional: si falta algo, el
+   * audio no se genera y la TV anuncia solo el código del turno.
+   */
+  public readonly turnoAudio = {
+    enabled: process.env.TURNO_AUDIO_ENABLED === "true",
+    piperBin: process.env.PIPER_BIN || "",
+    voiceModel: process.env.PIPER_VOICE_MODEL || "",
+    outputDir: process.env.TURNO_AUDIO_DIR || "",
+    baseUrl: process.env.TURNO_AUDIO_BASE_URL || "",
+    timeoutMs: parseInt(process.env.TURNO_AUDIO_TIMEOUT_MS || "30000"),
+    lengthScale: process.env.TURNO_AUDIO_LENGTH_SCALE || "1.0",
+    noiseScale: process.env.TURNO_AUDIO_NOISE_SCALE || "0.667",
+    noiseW: process.env.TURNO_AUDIO_NOISE_W || "0.8",
+    sentenceSilence: process.env.TURNO_AUDIO_SENTENCE_SILENCE || "0.1",
+  };
+
   public readonly redis = {
     host: this.validateRequired("REDIS_HOST", process.env.REDIS_HOST),
     port: parseInt(process.env.REDIS_PORT || "6379"),

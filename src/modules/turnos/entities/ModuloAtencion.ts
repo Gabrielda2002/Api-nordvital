@@ -2,6 +2,7 @@ import { BaseEntity, Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, Pr
 import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, Length } from "class-validator";
 import { Sedes } from "../../catalog/entities/sedes";
 import { TurnoFloor } from "./TurnoFloor";
+import { TurnoAudioStatus } from "../constants/turno-announcement-audio";
 
 @Entity("turnos_modulos")
 export class ModuloAtencion extends BaseEntity {
@@ -36,6 +37,17 @@ export class ModuloAtencion extends BaseEntity {
   @IsString()
   @Length(2, 100, { message: "El nombre debe tener entre 2 y 100 caracteres" })
   name: string;
+
+  @Column({ name: "announcement_audio_key", type: "varchar", length: 120, nullable: true })
+  announcementAudioKey: string | null;
+
+  @Column({
+    name: "announcement_audio_status",
+    type: "enum",
+    enum: ["READY", "PENDING", "FAILED", "MISSING"],
+    default: "MISSING",
+  })
+  announcementAudioStatus: TurnoAudioStatus;
 
   @Column({ name: "is_active", type: "boolean", default: true })
   @IsOptional()

@@ -291,8 +291,8 @@ describe("Eventos de integración pública", () => {
     assert.equal(activeTurn.patientDisplayName, "María Pérez");
     assert.ok(!("patient" in activeTurn));
     assert.deepEqual(JSON.parse(JSON.stringify(harness.body.recentCalls)), [
-      { ticketCode: "G-001", patientDisplayName: "María Pérez", moduloCode: "M02", moduloName: "Módulo 2", calledAt: lastCall.toISOString() },
-      { ticketCode: "P-002", patientDisplayName: "", moduloCode: "", moduloName: "", calledAt: earlierCall.toISOString() },
+      { ticketCode: "G-001", patientDisplayName: "María Pérez", moduloCode: "M02", moduloName: "Módulo 2", announcementAudioUrl: null, calledAt: lastCall.toISOString() },
+      { ticketCode: "P-002", patientDisplayName: "", moduloCode: "", moduloName: "", announcementAudioUrl: null, calledAt: earlierCall.toISOString() },
     ]);
   });
 

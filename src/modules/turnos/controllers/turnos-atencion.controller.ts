@@ -8,6 +8,7 @@ import {
   TurnoAction,
 } from "../services/turno-queue.service";
 import { TurnoSocketService } from "../services/turno-socket.service";
+import { TurnoAnnouncementAudioService } from "../services/turno-announcement-audio.service";
 import {
   BadRequestError,
   ConflictError,
@@ -623,6 +624,9 @@ export class TurnosAtencionController {
           priority: claimed.priority,
           moduloCode: sesion.modulo?.code || "",
           moduloName: sesion.modulo?.name || "",
+          announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+            sesion.modulo?.announcementAudioKey ?? null,
+          ),
           userName: sesion.user?.name || "",
           serviceName: claimed.service?.name || "",
           callCount: claimed.callCount,
@@ -721,6 +725,9 @@ export class TurnosAtencionController {
           priority: turno.priority,
           moduloCode: sesion.modulo?.code || "",
           moduloName: sesion.modulo?.name || "",
+          announcementAudioUrl: TurnoAnnouncementAudioService.getPublicUrl(
+            sesion.modulo?.announcementAudioKey ?? null,
+          ),
           userName: sesion.user?.name || "",
           serviceName: turno.service?.name || "",
           callCount: turno.callCount,
