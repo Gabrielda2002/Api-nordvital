@@ -62,7 +62,12 @@ app.use(
       if (!origin || config.cors.allowedOrigins.indexOf(origin) !== -1) {
         callback(null, true);
       } else {
-        callback(new Error("Not allowed by CORS"));
+        // Rechazo de política, no fallo del servidor: 403 en vez de 500.
+        const error = new Error("Origen no permitido por CORS") as Error & {
+          statusCode?: number;
+        };
+        error.statusCode = 403;
+        callback(error);
       }
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],

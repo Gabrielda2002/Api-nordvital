@@ -12,6 +12,7 @@ import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Sedes } from "../../catalog/entities/sedes";
 import {
   Turno,
+  TurnoIssueChannel,
   TurnoPriority,
   TurnoStatus,
 } from "../entities/Turno";
@@ -36,6 +37,7 @@ interface IssueTurnInput {
   documentTypeId?: unknown;
   name?: string;
   phoneNumber?: string;
+  issueChannel?: TurnoIssueChannel;
 }
 export class TurnoIssuanceService {
   static resolveDocumentTypeId(documentTypeId: unknown): number {
@@ -213,6 +215,7 @@ export class TurnoIssuanceService {
 
         const now = new Date();
         const { start, end } = TurnoDayService.getRange(now);
+        const issueChannel = input.issueChannel ?? TurnoIssueChannel.PUBLIC;
         const activeTurn = await manager.findOne(Turno, {
           where: {
             patientId: patient.id,
@@ -261,6 +264,7 @@ export class TurnoIssuanceService {
           queueEnteredAt: floor ? now : null,
           status: TurnoStatus.PENDIENTE,
           callCount: 0,
+          issueChannel,
         });
         await validateEntity(turno);
         await manager.save(turno);
@@ -269,7 +273,10 @@ export class TurnoIssuanceService {
             turnoId: turno.id,
             status: turno.status,
             floorId: turno.floorId,
-            notes: "Turno creado por paciente móvil",
+            notes:
+              issueChannel === TurnoIssueChannel.ATRILE
+                ? "Turno creado desde atril"
+                : "Turno creado por paciente móvil",
           }),
         );
         return { created: true, turno, service };

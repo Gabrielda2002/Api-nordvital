@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from "express";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
-import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
+import { Turno, TurnoIssueChannel, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoEncuesta } from "../entities/TurnoEncuesta";
 import { TurnoGeoService } from "../services/turno-geo.service";
 import { TurnoQueueService } from "../services/turno-queue.service";
@@ -9,7 +9,7 @@ import { Pacientes } from "../../patients/entities/pacientes";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { TipoDocumento } from "../../catalog/entities/tipo-documento";
 import { SesionAtencion } from "../entities/SesionAtencion";
-import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "@core/utils/custom-errors";
 import { validateEntity } from "@core/utils/validation-helper";
 import { Between, In, IsNull } from "typeorm";
 import { config as configEnv } from "@core/config/environment.config";
@@ -22,12 +22,63 @@ import { TurnoAnnouncementAudioService } from "../services/turno-announcement-au
 import { TurnoClassification } from "../entities/TurnoClassification";
 import { TurnoFloor } from "../entities/TurnoFloor";
 import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
+import { TurnoAtrilService } from "../services/turno-atril.service";
+import { ATRIL_TOKEN_COOKIE, ATRIL_TOKEN_COOKIE_OPTIONS } from "../constants/turno-atril";
 import {
   CONFIRMATION_CLASSIFICATION_CODE,
   CONFIRMATION_SERVICE_CODE,
 } from "../constants/turno-confirmation";
 
 export class TurnosPublicController {
+  /** Anuncia el atril y devuelve su código de solicitud. */
+  static async solicitarAtril(req: Request, res: Response, next: NextFunction) {
+    try {
+      const solicitud = await TurnoAtrilService.requestLinkage(req.ip ?? "");
+      return res.status(201).json({
+        code: solicitud.code,
+        requestedAt: solicitud.requestedAt,
+        expiresAt: solicitud.expiresAt,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Estado de vinculación del atril. */
+  static async getEstadoAtril(req: Request, res: Response, next: NextFunction) {
+    try {
+      const token = req.cookies?.[ATRIL_TOKEN_COOKIE];
+      const estado = await TurnoAtrilService.getStatus(token, req.ip ?? "");
+      return res.json(estado);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Espera la aprobación y, si se aprueba, fija la credencial en cookie HttpOnly. */
+  static async esperaAprobacionAtril(req: Request, res: Response, next: NextFunction) {
+    try {
+      const token = req.cookies?.[ATRIL_TOKEN_COOKIE];
+      const reclamo = await TurnoAtrilService.claimCredential(
+        req.body?.code,
+        req.ip ?? "",
+        token
+      );
+
+      if (reclamo.status === "PENDING") {
+        return res.json({ status: "PENDING", headquarter: null });
+      }
+
+      res.cookie(ATRIL_TOKEN_COOKIE, reclamo.token, ATRIL_TOKEN_COOKIE_OPTIONS);
+
+      return res.json({
+        status: "LINKED",
+        headquarter: reclamo.headquarter,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
   /**
    * Obtiene la configuración pública de una sede por su slug.
    * Usado por el frontend móvil tras escanear el QR.
@@ -199,24 +250,53 @@ export class TurnosPublicController {
         skipGeolocation,
       } = req.body;
 
-      if (!slug) throw new BadRequestError("El slug de la sede es requerido");
       if (!documentNumber) throw new BadRequestError("El número de documento es requerido");
 
+      // Un atril vinculado omite la geolocalización.
+      const atrilToken = req.cookies?.[ATRIL_TOKEN_COOKIE];
+      const atril = atrilToken
+        ? await TurnoAtrilService.resolveByToken(atrilToken, req.ip ?? "")
+        : null;
+
+      if (atrilToken && !atril) {
+        throw new ForbiddenError(
+          "La credencial del atril no es válida o fue revocada. Vuelve a solicitar la vinculación."
+        );
+      }
+
+      // La cookie se renueva en cada emisión para que no caduque en uso.
+      if (atril && atrilToken) {
+        res.cookie(ATRIL_TOKEN_COOKIE, atrilToken, ATRIL_TOKEN_COOKIE_OPTIONS);
+      }
+
+      if (!atril && !slug) throw new BadRequestError("El slug de la sede es requerido");
+
       // 1. Obtener configuración de sede
-      const config = await TurnoSedeConfig.findOne({
-        where: { slug, isEnabled: true },
-        relations: ["headquarter"],
-      });
+      const config = atril
+        ? await TurnoSedeConfig.findOne({
+            where: { headquarterId: atril.headquarterId, isEnabled: true },
+            relations: ["headquarter"],
+          })
+        : await TurnoSedeConfig.findOne({
+            where: { slug, isEnabled: true },
+            relations: ["headquarter"],
+          });
 
       if (!config) {
         throw new NotFoundError("La sede especificada no está configurada o no está habilitada para turnos");
       }
 
-      TurnoGeoService.validateRequest(
-        { userLatitude, userLongitude, skipGeolocation },
-        { latitude: Number(config.latitude), longitude: Number(config.longitude), geoRadiusMeters: config.geoRadiusMeters },
-        configEnv.server.isDevelopment
-      );
+      if (atril) {
+        if (slug && String(slug).trim().toLowerCase() !== config.slug) {
+          throw new BadRequestError("El atril está vinculado a otra sede");
+        }
+      } else {
+        TurnoGeoService.validateRequest(
+          { userLatitude, userLongitude, skipGeolocation },
+          { latitude: Number(config.latitude), longitude: Number(config.longitude), geoRadiusMeters: config.geoRadiusMeters },
+          configEnv.server.isDevelopment
+        );
+      }
 
       const { created, turno, service } = await TurnoIssuanceService.issue({
         headquarterId: config.headquarterId,
@@ -227,6 +307,7 @@ export class TurnosPublicController {
         documentTypeId,
         name: name == null ? undefined : String(name),
         phoneNumber: phoneNumber == null ? undefined : String(phoneNumber),
+        issueChannel: atril ? TurnoIssueChannel.ATRILE : TurnoIssueChannel.PUBLIC,
       });
 
       if (!created) {

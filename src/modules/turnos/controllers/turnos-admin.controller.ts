@@ -15,6 +15,7 @@ import { parseBooleanFlag } from "@core/utils/boolean-helper";
 import { TurnoSocketService } from "../services/turno-socket.service";
 import { TurnoAnnouncementAudioService } from "../services/turno-announcement-audio.service";
 import { TurnoAudioStatus } from "../constants/turno-announcement-audio";
+import { TurnoAtrilService } from "../services/turno-atril.service";
 
 export class TurnosAdminController {
   static async listServicios(_req: Request, res: Response, next: NextFunction) {
@@ -172,6 +173,74 @@ export class TurnosAdminController {
       return res.status(201).json({
         message: "Configuración de sede guardada con éxito",
         config,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Lista las solicitudes de atril pendientes de aprobación. */
+  static async listSolicitudesAtril(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const solicitudes = await TurnoAtrilService.listPendingRequests();
+      return res.json({
+        requests: solicitudes.map((solicitud) => ({
+          id: solicitud.id,
+          ipAddress: solicitud.ipAddress,
+          requestedAt: solicitud.requestedAt,
+          expiresAt: solicitud.expiresAt,
+        })),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Aprueba un código de solicitud y vincula ese atril a una sede. */
+  static async aprobarAtril(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = Number(req.user?.id);
+      if (!userId) throw new BadRequestError("Usuario no autenticado");
+
+      const { code, headquarterId } = req.body ?? {};
+      const result = await TurnoAtrilService.approve(code, headquarterId, userId);
+
+      return res.status(201).json({
+        message: "Atril aprobado y vinculado a la sede",
+        headquarterId: result.headquarterId,
+        ipAddress: result.ipAddress,
+        linkedAt: result.linkedAt,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Lista el estado de atril de todas las sedes. */
+  static async listAtriles(_req: Request, res: Response, next: NextFunction) {
+    try {
+      return res.json({ atrils: await TurnoAtrilService.listStatus() });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** Desvincula el atril de una sede y revoca su credencial. */
+  static async desvincularAtril(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = Number(req.user?.id);
+      if (!userId) throw new BadRequestError("Usuario no autenticado");
+
+      const headquarterId = Number(req.params.headquarterId);
+      if (!Number.isSafeInteger(headquarterId) || headquarterId <= 0) {
+        throw new BadRequestError("El ID de sede no es válido");
+      }
+
+      const result = await TurnoAtrilService.unlink(headquarterId, userId);
+      return res.json({
+        message: "Atril desvinculado y credencial revocada",
+        headquarterId: result.headquarterId,
+        revokedAt: result.revokedAt,
       });
     } catch (error) {
       next(error);

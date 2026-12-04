@@ -25,6 +25,12 @@ export enum TurnoStatus {
   TRANSFERIDO = "TRANSFERIDO",
 }
 
+/** Canal por el que se emitió el turno. */
+export enum TurnoIssueChannel {
+  PUBLIC = "PUBLIC",
+  ATRILE = "ATRILE",
+}
+
 @Entity("turnos")
 export class Turno extends BaseEntity {
   @PrimaryGeneratedColumn({ name: "id", type: "int" })
@@ -117,6 +123,11 @@ export class Turno extends BaseEntity {
   @IsOptional()
   @IsInt()
   callCount: number;
+
+  @Column({ name: "issue_channel", type: "enum", enum: TurnoIssueChannel, default: TurnoIssueChannel.PUBLIC })
+  @IsOptional()
+  @IsEnum(TurnoIssueChannel, { message: "El canal de emisión no es válido" })
+  issueChannel: TurnoIssueChannel;
 
   @Column({ name: "called_at", type: "timestamp", nullable: true })
   @IsOptional()

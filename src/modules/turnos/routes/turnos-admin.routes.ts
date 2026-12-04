@@ -97,6 +97,96 @@ router.put("/servicios/:id", administrador, TurnosAdminController.updateServicio
 
 /**
  * @swagger
+ * /turnos/admin/atril/solicitudes:
+ *   get:
+ *     summary: Listar las solicitudes de atril pendientes de aprobación
+ *     description: >-
+ *       La IP del atril queda registrada automáticamente. El código no se
+ *       devuelve aquí: el administrador lo lee en la pantalla del atril y lo
+ *       ingresa al aprobar.
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Solicitudes pendientes con su IP y su fecha de expiración
+ */
+router.get("/atril/solicitudes", administrador, TurnosAdminController.listSolicitudesAtril);
+
+/**
+ * @swagger
+ * /turnos/admin/atril/aprobar:
+ *   post:
+ *     summary: Aprobar un código de atril y vincularlo a una sede
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [code, headquarterId]
+ *             properties:
+ *               code:
+ *                 type: string
+ *                 description: Código de solicitud leído en la pantalla del atril.
+ *               headquarterId:
+ *                 type: integer
+ *                 minimum: 1
+ *                 description: Sede a la que se vincula el atril.
+ *     responses:
+ *       201:
+ *         description: Atril aprobado, con la IP del equipo y la fecha de vinculación
+ *       400:
+ *         description: Código inválido, expirado o sin sede válida
+ *       404:
+ *         description: El código no existe o la sede no tiene configuración de turnos habilitada
+ *       409:
+ *         description: El código ya fue aprobado o la sede ya tiene un atril vinculado
+ */
+router.post("/atril/aprobar", administrador, TurnosAdminController.aprobarAtril);
+
+/**
+ * @swagger
+ * /turnos/admin/atril:
+ *   get:
+ *     summary: Consultar el estado de atril de todas las sedes
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Estado de atril por sede, con su IP y sus fechas
+ */
+router.get("/atril", administrador, TurnosAdminController.listAtriles);
+
+/**
+ * @swagger
+ * /turnos/admin/atril/{headquarterId}:
+ *   delete:
+ *     summary: Desvincular el atril de una sede y revocar su credencial
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: headquarterId
+ *         required: true
+ *         schema: { type: integer }
+ *     responses:
+ *       200:
+ *         description: Atril desvinculado y credencial revocada
+ *       400:
+ *         description: El ID de sede no es válido
+ *       404:
+ *         description: La sede no tiene un atril vinculado
+ */
+router.delete("/atril/:headquarterId", administrador, TurnosAdminController.desvincularAtril);
+
+/**
+ * @swagger
  * /turnos/admin/sedes-config:
  *   get:
  *     summary: Obtener configuraciones de todas las sedes para el módulo de turnos

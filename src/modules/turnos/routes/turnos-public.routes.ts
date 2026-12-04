@@ -5,6 +5,79 @@ const router = Router();
 
 /**
  * @swagger
+ * /turnos/atril/solicitar:
+ *   post:
+ *     summary: Anunciar un atril y obtener su código de solicitud
+ *     description: >-
+ *       La IP del equipo queda registrada sola. El código se muestra en la
+ *       pantalla del atril y un administrador lo aprueba.
+ *     tags: [Turnos - Atril]
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *     responses:
+ *       201:
+ *         description: Código de solicitud generado, con su vigencia de 10 minutos
+ *       400:
+ *         description: No se pudo determinar la dirección IP del atril
+ */
+router.post("/atril/solicitar", TurnosPublicController.solicitarAtril);
+
+/**
+ * @swagger
+ * /turnos/atril/estado:
+ *   get:
+ *     summary: Consultar si el atril está vinculado a una sede
+ *     description: >-
+ *       Responde UNLINKED, PENDING o LINKED. La cookie y la IP identifican al atril.
+ *     tags: [Turnos - Atril]
+ *     responses:
+ *       200:
+ *         description: >-
+ *           Estado del atril. Incluye headquarter con id, name y slug cuando
+ *           está vinculado, y null en PENDING y UNLINKED.
+ */
+router.get("/atril/estado", TurnosPublicController.getEstadoAtril);
+
+/**
+ * @swagger
+ * /turnos/atril/espera-aprobacion:
+ *   post:
+ *     summary: Esperar la aprobación del administrador y recibir la credencial
+ *     description: >-
+ *       El atril sondea este endpoint hasta que se aprueba su código. La
+ *       credencial llega en una cookie HttpOnly.
+ *     tags: [Turnos - Atril]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [code]
+ *             properties:
+ *               code:
+ *                 type: string
+ *                 description: Código de solicitud mostrado en la pantalla del atril.
+ *     responses:
+ *       200:
+ *         description: PENDING mientras el administrador no aprueba; LINKED con la sede al aprobarse
+ *       400:
+ *         description: Falta el código de solicitud o no se pudo determinar la IP
+ *       403:
+ *         description: El código pertenece a otro equipo o el atril fue desvinculado
+ *       404:
+ *         description: El código de solicitud no es válido
+ *       409:
+ *         description: El atril ya tiene una credencial emitida
+ */
+router.post("/atril/espera-aprobacion", TurnosPublicController.esperaAprobacionAtril);
+
+/**
+ * @swagger
  * /turnos/sedes/{slug}/config:
  *   get:
  *     summary: Obtener configuración pública de una sede para turnos
