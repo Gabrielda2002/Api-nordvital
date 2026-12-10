@@ -7,7 +7,7 @@ import { ModuloAtencion } from "../entities/ModuloAtencion";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Sedes } from "../../catalog/entities/sedes";
-import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
+import { BadRequestError, ConflictError, NotFoundError, ValidationError } from "@core/utils/custom-errors";
 import { TurnoSiteServiceService } from "../services/turno-site-service.service";
 import { TurnoServiceCatalogService } from "../services/turno-service-catalog.service";
 import { TurnoDayService } from "../services/turno-day.service";
@@ -272,7 +272,7 @@ describe("Catálogo administrativo de servicios de turnos", () => {
         name: "Laboratorio",
         ticketPrefix: "LARG",
       }),
-      BadRequestError,
+      ValidationError,
     );
   });
 
@@ -329,6 +329,15 @@ describe("Catálogo administrativo de servicios de turnos", () => {
     assert.equal(updated.id, 7);
     assert.equal(updated.code, "LABORATORIO");
     assert.equal(updated.ticketPrefix, "LAB");
+
+    await assert.rejects(
+      TurnoServiceCatalogService.update(7, {
+        name: "Laboratorio",
+        ticketPrefix: "LARG",
+        status: true,
+      }),
+      ValidationError,
+    );
   });
 
   it("protege el código reservado de confirmación de citas", async (t) => {

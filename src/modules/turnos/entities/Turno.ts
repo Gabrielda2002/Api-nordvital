@@ -1,5 +1,5 @@
 import { BaseEntity, Column, CreateDateColumn, Entity, JoinColumn, ManyToOne, OneToMany, OneToOne, PrimaryGeneratedColumn, UpdateDateColumn } from "typeorm";
-import { IsDate, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, Length } from "class-validator";
+import { IsDate, IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, Length, Matches } from "class-validator";
 import { Sedes } from "../../catalog/entities/sedes";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { Pacientes } from "../../patients/entities/pacientes";
@@ -57,9 +57,12 @@ export class Turno extends BaseEntity {
   ticketToken: string;
 
   @Column({ name: "ticket_code", type: "varchar", length: 20 })
-  @IsNotEmpty()
-  @IsString()
-  @Length(2, 20)
+  @IsNotEmpty({ message: "El código del turno es requerido" })
+  @IsString({ message: "El código del turno debe ser una cadena de texto" })
+  @Length(2, 20, { message: "El código del turno debe tener entre 2 y 20 caracteres" })
+  @Matches(/^[A-Z]{1,4}-\d{3,}$/, {
+    message: "El código del turno debe tener un prefijo de 1 a 4 letras seguido de un guion y al menos 3 dígitos",
+  })
   ticketCode: string;
 
   @Column({ name: "daily_number", type: "int" })

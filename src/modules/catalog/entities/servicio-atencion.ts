@@ -15,9 +15,9 @@ export class ServicioAtencion extends BaseEntity {
 
     @Column({ name: "ticket_prefix", type: "varchar", length: 3, nullable: true })
     @IsOptional()
-    @IsString()
-    @Length(1, 3)
-    @Matches(/^[A-Z]{1,3}$/)
+    @IsString({ message: "El prefijo del ticket debe ser una cadena de texto" })
+    @Length(1, 3, { message: "El prefijo del ticket debe tener entre 1 y 3 letras" })
+    @Matches(/^[A-Z]{1,3}$/, { message: "El prefijo del ticket debe tener entre 1 y 3 letras" })
     ticketPrefix?: string | null
 
     @Column({ name: "name", type: "varchar", length: 150 })

@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { TurnoQueueService } from "../services/turno-queue.service";
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
-import { ConflictError } from "@core/utils/custom-errors";
+import { ConflictError, ValidationError } from "@core/utils/custom-errors";
+import { validateEntity } from "@core/utils/validation-helper";
 import { EntityManager } from "typeorm";
 
 describe("TurnoQueueService", () => {
@@ -37,7 +38,7 @@ describe("TurnoQueueService", () => {
       assert.equal(TurnoQueueService.generateTicketCode(TurnoPriority.PRIORITARIO, 7), "P-007");
     });
 
-    it("usa el prefijo del servicio sin cambiar el consecutivo numérico", () => {
+    it("usa el prefijo del servicio en generales y antepone 'P' al prefijo en prioritarios", () => {
       assert.equal(
         TurnoQueueService.generateTicketCode(
           TurnoPriority.GENERAL,
@@ -49,10 +50,81 @@ describe("TurnoQueueService", () => {
       assert.equal(
         TurnoQueueService.generateTicketCode(
           TurnoPriority.PRIORITARIO,
+          5,
+          "LAB",
+        ),
+        "PLAB-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          5,
+          "PED",
+        ),
+        "PPED-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          5,
+          "P",
+        ),
+        "PP-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          5,
+          " lab ",
+        ),
+        "PLAB-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          5,
+          "",
+        ),
+        "P-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
+          5,
+          "   ",
+        ),
+        "P-005",
+      );
+      assert.equal(
+        TurnoQueueService.generateTicketCode(
+          TurnoPriority.PRIORITARIO,
           10,
           null,
         ),
         "P-010",
+      );
+    });
+
+    it("valida el formato de ticketCode en la entidad Turno con class-validator", async () => {
+      const buildTurno = (ticketCode: string) =>
+        Object.assign(new Turno(), {
+          headquarterId: 1,
+          serviceId: 2,
+          patientId: 3,
+          ticketToken: "token-1",
+          ticketCode,
+          dailyNumber: 5,
+          priority: TurnoPriority.PRIORITARIO,
+          status: TurnoStatus.PENDIENTE,
+        });
+
+      for (const validCode of ["G-001", "P-005", "LAB-009", "PLAB-005", "PPED-010", "PLAB-1000"]) {
+        await validateEntity(buildTurno(validCode));
+      }
+
+      await assert.rejects(
+        validateEntity(buildTurno("PLARG-005")),
+        ValidationError,
       );
     });
   });

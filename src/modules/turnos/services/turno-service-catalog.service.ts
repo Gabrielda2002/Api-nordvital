@@ -4,6 +4,7 @@ import {
   ConflictError,
   NotFoundError,
 } from "@core/utils/custom-errors";
+import { validateEntity } from "@core/utils/validation-helper";
 import { ServicioAtencion } from "../../catalog/entities/servicio-atencion";
 import { SesionAtencionServicio } from "../entities/SesionAtencionServicio";
 import { Turno, TurnoStatus } from "../entities/Turno";
@@ -41,13 +42,8 @@ function normalizeCode(value: unknown): string | null {
 
 function normalizeTicketPrefix(value: unknown): string | null {
   if (value == null || value === "") return null;
-  const prefix = typeof value === "string" ? value.trim().toUpperCase() : "";
-  if (!/^[A-Z]{1,3}$/.test(prefix)) {
-    throw new BadRequestError(
-      "El prefijo del ticket debe tener entre 1 y 3 letras",
-    );
-  }
-  return prefix;
+  if (typeof value === "string") return value.trim().toUpperCase();
+  return value as string;
 }
 
 async function assertCanDeactivate(
@@ -97,14 +93,18 @@ export class TurnoServiceCatalogService {
     if (code && await ServicioAtencion.findOne({ where: { code } })) {
       throw new ConflictError("El código del servicio ya está en uso");
     }
-    return ServicioAtencion.save(
-      ServicioAtencion.create({
-        name,
-        code,
-        ticketPrefix,
-        status: true,
-      }),
-    );
+    const service = ServicioAtencion.create({
+      name,
+      code,
+      ticketPrefix,
+      status: true,
+    });
+    const entityToValidate =
+      service instanceof ServicioAtencion
+        ? service
+        : Object.assign(new ServicioAtencion(), service);
+    await validateEntity(entityToValidate);
+    return ServicioAtencion.save(service);
   }
 
   static update(
@@ -160,6 +160,7 @@ export class TurnoServiceCatalogService {
         service.code = code;
         service.ticketPrefix = ticketPrefix;
         service.status = isActive;
+        await validateEntity(service);
         return manager.save(service);
       },
     );

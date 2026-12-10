@@ -34,7 +34,7 @@ export class TurnoTracking extends BaseEntity {
 
   @Column({ name: "notes", type: "text", nullable: true })
   @IsOptional()
-  @IsString()
+  @IsString({ message: "La observación debe ser una cadena de texto" })
   notes?: string | null;
 
   @CreateDateColumn({ name: "created_at" })

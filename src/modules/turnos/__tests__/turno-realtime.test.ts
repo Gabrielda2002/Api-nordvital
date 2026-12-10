@@ -28,6 +28,7 @@ import {
   ConflictError,
   NotFoundError,
   UnauthorizedError,
+  ValidationError,
 } from "@core/utils/custom-errors";
 
 // Aislar el servidor HTTP: estas pruebas no abren puertos ni conectan a la base de datos.
@@ -1227,6 +1228,78 @@ describe("Eventos de integración pública", () => {
     assert.equal((harness.errors[0] as Error).message, "Debes indicar el motivo de cancelación");
     assert.equal(save.mock.callCount(), 0);
     assert.equal(turn.status, TurnoStatus.EN_ATENCION);
+  });
+
+  it("registra la observación al finalizar y usa el texto por defecto si se omite o está vacía", async (t) => {
+    const mockSession = Object.assign(new SesionAtencion(), {
+      headquarterId: 1,
+      moduloId: 2,
+      serviciosAsignados: [{ serviceId: 3 }],
+      modulo: { code: "M2", name: "Módulo 2" },
+    });
+    const recordedNotes: Array<string | null | undefined> = [];
+    t.mock.method(SesionAtencion, "findOne", async () => mockSession);
+    t.mock.method(TurnoQueueService, "recordTracking", async (
+      _turnoId: number,
+      _status: string,
+      _moduloId?: number | null,
+      _userId?: number | null,
+      notes?: string | null,
+    ) => {
+      recordedNotes.push(notes);
+      return new TurnoTracking();
+    });
+    t.mock.method(TurnoSocketService, "emitTicketEstado", () => undefined);
+    t.mock.method(TurnoSocketService, "emitTurnoRetirado", () => undefined);
+
+    for (const notesInput of ["Paciente solicitó copia de orden", undefined, ""]) {
+      const turn = Object.assign(new Turno(), {
+        id: 6,
+        currentUserId: 7,
+        headquarterId: 1,
+        serviceId: 3,
+        ticketToken: "token-6",
+        ticketCode: "G-006",
+        status: TurnoStatus.EN_ATENCION,
+      });
+      t.mock.method(Turno, "findOne", async () => turn);
+      t.mock.method(turn, "save", async () => turn);
+      const harness = responseHarness();
+
+      await TurnosAtencionController.ejecutarAccion({
+        user: { id: 7 },
+        body: notesInput === undefined ? { action: "FINALIZAR" } : { action: "FINALIZAR", notes: notesInput },
+      } as unknown as Request, harness.response, harness.next);
+
+      assert.deepEqual(harness.errors, []);
+      assert.equal(harness.body.action, "FINALIZAR");
+      assert.equal(turn.status, TurnoStatus.FINALIZADO);
+    }
+
+    assert.deepEqual(recordedNotes, [
+      "Paciente solicitó copia de orden",
+      "Atención finalizada con éxito",
+      "Atención finalizada con éxito",
+    ]);
+  });
+
+  it("valida TurnoTracking con class-validator en recordTracking y rechaza notes no string", async (t) => {
+    const save = t.mock.method(TurnoTracking.prototype, "save", async function (this: TurnoTracking) {
+      return this;
+    });
+
+    await assert.rejects(
+      TurnoQueueService.recordTracking(
+        6,
+        TurnoStatus.FINALIZADO,
+        2,
+        7,
+        123 as unknown as string,
+      ),
+      ValidationError,
+    );
+
+    assert.equal(save.mock.callCount(), 0);
   });
 
   it("rechaza transferir a un servicio inactivo sin modificar el turno", async (t) => {

@@ -1,6 +1,7 @@
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { BadRequestError, ConflictError, NotFoundError } from "@core/utils/custom-errors";
+import { validateEntity } from "@core/utils/validation-helper";
 import { Between, EntityManager, FindOptionsWhere, IsNull } from "typeorm";
 import { TurnoDayService } from "./turno-day.service";
 
@@ -61,17 +62,19 @@ export class TurnoQueueService {
   }
 
   /**
-   * Genera el código alfanumérico visible del ticket según la prioridad y correlativo
-   * Ej: Prioritario número 5 -> P-005, General número 12 -> G-012
+   * Genera el código alfanumérico visible del ticket según la prioridad y correlativo.
+   * Ej: General LAB #5 -> LAB-005, Prioritario LAB #5 -> PLAB-005,
+   * Prioritario sin prefijo #5 -> P-005, General sin prefijo #12 -> G-012.
    */
   static generateTicketCode(
     priority: TurnoPriority,
     dailyNumber: number,
     ticketPrefix?: string | null,
   ): string {
-    const prefix =
-      ticketPrefix ??
-      (priority === TurnoPriority.PRIORITARIO ? "P" : "G");
+    const normalizedPrefix = ticketPrefix?.trim().toUpperCase() || null;
+    const prefix = normalizedPrefix
+      ? (priority === TurnoPriority.PRIORITARIO ? `P${normalizedPrefix}` : normalizedPrefix)
+      : (priority === TurnoPriority.PRIORITARIO ? "P" : "G");
     const formattedNumber = String(dailyNumber).padStart(3, "0");
     return `${prefix}-${formattedNumber}`;
   }
@@ -269,6 +272,7 @@ export class TurnoQueueService {
     tracking.notes = notes || null;
     tracking.floorId = floorId ?? null;
 
+    await validateEntity(tracking);
     return await tracking.save();
   }
 }

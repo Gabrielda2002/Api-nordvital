@@ -122,7 +122,7 @@ router.get("/estado-actual", TurnosAtencionController.getEstadoActual);
  *                 type: integer
  *               notes:
  *                 type: string
- *                 description: Obligatorio para CANCELAR; motivo de cancelación.
+ *                 description: Opcional en FINALIZAR (observación de cierre; si se omite o viene vacía se registra "Atención finalizada con éxito"). Obligatorio en CANCELAR (motivo de cancelación).
  *     responses:
  *       200:
  *         description: >-
