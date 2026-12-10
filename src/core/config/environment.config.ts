@@ -91,6 +91,15 @@ class EnvironmentConfig {
     sentenceSilence: process.env.TURNO_AUDIO_SENTENCE_SILENCE || "0.1",
   };
 
+  /**
+   * Videos institucionales para las pantallas de turnos (TV).
+   * Opcional: si no está habilitado o falta el directorio, /media/turnos no se monta.
+   */
+  public readonly turnoMedia = {
+    enabled: process.env.TURNO_MEDIA_ENABLED === "true",
+    outputDir: process.env.TURNO_MEDIA_DIR || "",
+  };
+
   public readonly redis = {
     host: this.validateRequired("REDIS_HOST", process.env.REDIS_HOST),
     port: parseInt(process.env.REDIS_PORT || "6379"),

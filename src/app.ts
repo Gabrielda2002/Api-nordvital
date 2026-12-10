@@ -118,6 +118,19 @@ if (config.turnoAudio.enabled && config.turnoAudio.outputDir) {
   );
 }
 
+// * Videos institucionales (MP4) para las pantallas de turnos.
+if (config.turnoMedia.enabled && config.turnoMedia.outputDir) {
+  app.use(
+    "/media/turnos",
+    express.static(config.turnoMedia.outputDir, {
+      immutable: true,
+      maxAge: "1y",
+      fallthrough: false,
+      index: false,
+    }),
+  );
+}
+
 // * Swagger UI - Solo disponible en desarrollo y testing
 if (!config.server.isProduction) {
   app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(spects));
