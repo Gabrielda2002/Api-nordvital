@@ -228,6 +228,7 @@ export const ROLE_GROUPS = {
     ROLE_IDS.ENFERMERIA,
     ROLE_IDS.COORDINADORA_ENFERMERIA,
     ROLE_IDS.LIDER_ENFERMERIA,
+    ROLE_IDS.SIAU
   ],
 
   /** Gestores de reportes (Admin, Auditor, Coordinador, Jefe, Cirugía) */

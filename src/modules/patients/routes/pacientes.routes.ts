@@ -103,7 +103,7 @@ router.post("/patient", authenticate, authorizeRoles(ROLE_GROUPS.RADICACION_NURS
  *       404:
  *         description: Paciente no encontrado
  */
-router.put("/pacientes/:id", authenticate, authorizeRoles([...ROLE_GROUPS.COORDINADORES, ROLE_IDS.AUDITOR, ROLE_IDS.RADICADOR, ROLE_IDS.CIRUGIA]), validarId, updatePaciente);
+router.put("/pacientes/:id", authenticate, authorizeRoles([...ROLE_GROUPS.COORDINADORES, ROLE_IDS.AUDITOR, ROLE_IDS.RADICADOR, ROLE_IDS.CIRUGIA, ROLE_IDS.SIAU]), validarId, updatePaciente);
 
 /**
  * @swagger
@@ -185,7 +185,7 @@ router.post("/pacientes-documento", authenticate, authorizeRoles(ROLE_GROUPS.SEA
  *       404:
  *         description: Paciente no encontrado
  */
-router.put("/table/patient/:id", authenticate, authorizeRoles([ROLE_IDS.ADMINISTRADOR, ROLE_IDS.GERENTE, ROLE_IDS.AUDITOR, ROLE_IDS.AUXILIAR]), validarId, updatePacienteTable);
+router.put("/table/patient/:id", authenticate, authorizeRoles([ROLE_IDS.ADMINISTRADOR, ROLE_IDS.GERENTE, ROLE_IDS.AUDITOR, ROLE_IDS.AUXILIAR, ROLE_IDS.SIAU]), validarId, updatePacienteTable);
 
 /**
  * @swagger
