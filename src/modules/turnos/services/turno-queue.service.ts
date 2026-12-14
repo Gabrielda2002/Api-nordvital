@@ -62,6 +62,20 @@ export class TurnoQueueService {
   }
 
   /**
+   * Resuelve el prefijo visible exacto del ticket según prioridad y prefijo del servicio.
+   * Ej: General LAB -> LAB, Prioritario LAB -> PLAB, General sin prefijo -> G, Prioritario sin prefijo -> P.
+   */
+  static resolveTicketPrefix(
+    priority: TurnoPriority,
+    ticketPrefix?: string | null,
+  ): string {
+    const normalizedPrefix = ticketPrefix?.trim().toUpperCase() || null;
+    return normalizedPrefix
+      ? (priority === TurnoPriority.PRIORITARIO ? `P${normalizedPrefix}` : normalizedPrefix)
+      : (priority === TurnoPriority.PRIORITARIO ? "P" : "G");
+  }
+
+  /**
    * Genera el código alfanumérico visible del ticket según la prioridad y correlativo.
    * Ej: General LAB #5 -> LAB-005, Prioritario LAB #5 -> PLAB-005,
    * Prioritario sin prefijo #5 -> P-005, General sin prefijo #12 -> G-012.
@@ -71,10 +85,7 @@ export class TurnoQueueService {
     dailyNumber: number,
     ticketPrefix?: string | null,
   ): string {
-    const normalizedPrefix = ticketPrefix?.trim().toUpperCase() || null;
-    const prefix = normalizedPrefix
-      ? (priority === TurnoPriority.PRIORITARIO ? `P${normalizedPrefix}` : normalizedPrefix)
-      : (priority === TurnoPriority.PRIORITARIO ? "P" : "G");
+    const prefix = this.resolveTicketPrefix(priority, ticketPrefix);
     const formattedNumber = String(dailyNumber).padStart(3, "0");
     return `${prefix}-${formattedNumber}`;
   }
@@ -198,22 +209,32 @@ export class TurnoQueueService {
   }
 
   /**
-   * Obtiene el siguiente número correlativo diario para la sede actual.
+   * Obtiene el siguiente número correlativo diario para la sede y el prefijo visible indicado.
    * Se reinicia automáticamente a las 00:00 de cada día.
    */
   static async getNextDailyNumber(
     headquarterId: number,
     targetDate: Date = new Date(),
-    manager: EntityManager = Turno.getRepository().manager
+    manager: EntityManager = Turno.getRepository().manager,
+    ticketPrefix?: string | null,
   ): Promise<number> {
     const { start: dayStart, end: dayEnd } = TurnoDayService.getRange(targetDate);
+    const normalizedPrefix = ticketPrefix?.trim().toUpperCase() || null;
 
-    const lastTurno = await manager.createQueryBuilder(Turno, "turno")
+    const query = manager.createQueryBuilder(Turno, "turno")
       .where("turno.headquarter_id = :headquarterId", { headquarterId })
       .andWhere("turno.created_at BETWEEN :dayStart AND :dayEnd", {
         dayStart,
         dayEnd,
-      })
+      });
+
+    if (normalizedPrefix) {
+      query.andWhere("turno.ticket_code LIKE :prefixPattern", {
+        prefixPattern: `${normalizedPrefix}-%`,
+      });
+    }
+
+    const lastTurno = await query
       .orderBy("turno.daily_number", "DESC")
       .getOne();
 

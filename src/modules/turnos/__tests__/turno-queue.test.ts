@@ -129,6 +129,90 @@ describe("TurnoQueueService", () => {
     });
   });
 
+  describe("resolveTicketPrefix", () => {
+    it("resuelve el prefijo visible exacto según prioridad y prefijo del servicio", () => {
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.GENERAL, null), "G");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.PRIORITARIO, null), "P");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.GENERAL, ""), "G");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.PRIORITARIO, "   "), "P");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.GENERAL, " lab "), "LAB");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.PRIORITARIO, " lab "), "PLAB");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.PRIORITARIO, "PED"), "PPED");
+      assert.equal(TurnoQueueService.resolveTicketPrefix(TurnoPriority.PRIORITARIO, "P"), "PP");
+    });
+  });
+
+  describe("getNextDailyNumber", () => {
+    function createDailyNumberManager(rows: Array<{ headquarterId: number; ticketCode: string; dailyNumber: number }>) {
+      const andWheres: Array<{ clause: string; params: Record<string, unknown> }> = [];
+      let headquarterIdFilter: number | undefined;
+      const qb = {
+        where(_clause: string, params: { headquarterId: number }) {
+          headquarterIdFilter = params.headquarterId;
+          return qb;
+        },
+        andWhere(clause: string, params: Record<string, unknown>) {
+          andWheres.push({ clause, params });
+          return qb;
+        },
+        orderBy() {
+          return qb;
+        },
+        async getOne() {
+          const prefixEntry = andWheres.find((entry) => entry.clause.includes("ticket_code LIKE"));
+          const prefixPattern = typeof prefixEntry?.params.prefixPattern === "string"
+            ? prefixEntry.params.prefixPattern.replace(/%$/, "")
+            : null;
+          const matching = rows
+            .filter((row) => row.headquarterId === headquarterIdFilter)
+            .filter((row) => (prefixPattern ? row.ticketCode.startsWith(prefixPattern) : true))
+            .sort((a, b) => b.dailyNumber - a.dailyNumber);
+          return matching[0] ? Object.assign(new Turno(), matching[0]) : null;
+        },
+      };
+      const manager = {
+        createQueryBuilder: () => qb,
+      } as unknown as EntityManager;
+      return { manager, andWheres };
+    }
+
+    it("calcula el consecutivo independiente por prefijo visible exacto", async () => {
+      const existing = [
+        { headquarterId: 1, ticketCode: "LAB-001", dailyNumber: 1 },
+        { headquarterId: 1, ticketCode: "LAB-002", dailyNumber: 2 },
+        { headquarterId: 1, ticketCode: "PLAB-001", dailyNumber: 1 },
+        { headquarterId: 1, ticketCode: "PP-001", dailyNumber: 1 },
+        { headquarterId: 1, ticketCode: "G-001", dailyNumber: 1 },
+        { headquarterId: 2, ticketCode: "LAB-009", dailyNumber: 9 },
+      ];
+
+      const lab = createDailyNumberManager(existing);
+      assert.equal(await TurnoQueueService.getNextDailyNumber(1, new Date(), lab.manager, "LAB"), 3);
+      assert.ok(lab.andWheres.some((w) => w.clause.includes("ticket_code LIKE") && w.params.prefixPattern === "LAB-%"));
+
+      const plab = createDailyNumberManager(existing);
+      assert.equal(await TurnoQueueService.getNextDailyNumber(1, new Date(), plab.manager, "PLAB"), 2);
+
+      // 'P-%' no debe colisionar con 'PLAB-001' ni con 'PP-001'
+      const pSinServicio = createDailyNumberManager(existing);
+      assert.equal(await TurnoQueueService.getNextDailyNumber(1, new Date(), pSinServicio.manager, "P"), 1);
+      assert.ok(pSinServicio.andWheres.some((w) => w.params.prefixPattern === "P-%"));
+
+      const od = createDailyNumberManager(existing);
+      assert.equal(await TurnoQueueService.getNextDailyNumber(1, new Date(), od.manager, "OD"), 1);
+    });
+
+    it("conserva la consulta por sede sin filtro de prefijo cuando no se especifica ticketPrefix", async () => {
+      const existing = [
+        { headquarterId: 1, ticketCode: "LAB-004", dailyNumber: 4 },
+        { headquarterId: 1, ticketCode: "G-002", dailyNumber: 2 },
+      ];
+      const sinPrefijo = createDailyNumberManager(existing);
+      assert.equal(await TurnoQueueService.getNextDailyNumber(1, new Date(), sinPrefijo.manager), 5);
+      assert.equal(sinPrefijo.andWheres.some((w) => w.clause.includes("ticket_code LIKE")), false);
+    });
+  });
+
   describe("calculateAheadCount", () => {
     it("cuenta prioritarios primero y conserva FIFO con desempate por ID", () => {
       const t1General = { id: 1, priority: TurnoPriority.GENERAL, createdAt: new Date("2026-11-04T08:00:00Z") };

@@ -239,10 +239,15 @@ export class TurnoIssuanceService {
         const floor = config.isFloorRoutingEnabled
           ? await TurnoFloorRoutingService.assignFloor(manager, assignment, now)
           : null;
+        const ticketPrefix = TurnoQueueService.resolveTicketPrefix(
+          input.priority,
+          service.ticketPrefix,
+        );
         const dailyNumber = await TurnoQueueService.getNextDailyNumber(
           input.headquarterId,
           start,
           manager,
+          ticketPrefix,
         );
         const turno = manager.create(Turno, {
           headquarterId: input.headquarterId,

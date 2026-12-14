@@ -837,6 +837,49 @@ describe("Integración pública de turnos", () => {
     assert.deepEqual(range?._value, Object.values(TurnoDayService.getRange()));
   });
 
+  it("pasa el prefijo visible resuelto a getNextDailyNumber al emitir un turno", async (t) => {
+    const receivedPrefixes: Array<string | null | undefined> = [];
+    let currentTicketPrefix: string | null = "LAB";
+    const patient = Object.assign(new Pacientes(), { id: 7, documentNumber: "123456", documentTypeId: 1 });
+    const manager = {
+      findOne: async (entity: unknown) => {
+        if (entity === TurnoClassification) return activeClassification;
+        if (entity === Pacientes) return patient;
+        if (entity === TurnoSedeConfig) return { headquarterId: input.headquarterId };
+        if (entity === Sedes) return { id: input.headquarterId };
+        if (entity === ServicioAtencion) return { id: input.serviceId, status: true, ticketPrefix: currentTicketPrefix };
+        if (entity === Turno) return null;
+        assert.fail("Entidad inesperada");
+      },
+      find: async () => [{ serviceId: input.serviceId }],
+      create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
+      save: async (entity: object) => {
+        if (entity instanceof Turno) entity.id = 9;
+        return entity;
+      },
+    } as unknown as EntityManager;
+    t.mock.method(Turno, "getRepository", () => ({ manager: { transaction: async (_level: string, work: (em: EntityManager) => unknown) => work(manager) } } as unknown as Repository<Turno>));
+    t.mock.method(TurnoQueueService, "getNextDailyNumber", async (
+      _headquarterId: number,
+      _targetDate?: Date,
+      _manager?: EntityManager,
+      ticketPrefix?: string | null,
+    ) => {
+      receivedPrefixes.push(ticketPrefix);
+      return 1;
+    });
+
+    const labGeneral = await TurnoIssuanceService.issue({ ...input, priority: TurnoPriority.GENERAL });
+    const labPrioritario = await TurnoIssuanceService.issue({ ...input, priority: TurnoPriority.PRIORITARIO });
+    currentTicketPrefix = null;
+    const sinPrefijoPrioritario = await TurnoIssuanceService.issue({ ...input, priority: TurnoPriority.PRIORITARIO });
+
+    assert.deepEqual(receivedPrefixes, ["LAB", "PLAB", "P"]);
+    assert.equal(labGeneral.turno.ticketCode, "LAB-001");
+    assert.equal(labPrioritario.turno.ticketCode, "PLAB-001");
+    assert.equal(sinPrefijoPrioritario.turno.ticketCode, "P-001");
+  });
+
   for (const status of Object.values(TurnoStatus)) {
     it(`cancelación pública desde ${status}`, async (t) => {
       const turno = Object.assign(new Turno(), { id: 3, status, ticketToken: "ticket" });
