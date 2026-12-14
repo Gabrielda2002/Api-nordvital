@@ -48,23 +48,23 @@ export class TurnosAtencionController {
         await Promise.all([
           ModuloAtencion.find({
             where: {
-              headquarterId: user.headquarters,
               isActive: true,
             },
             relations: ["headquarter", "floor"],
-            order: { code: "ASC" },
+            order: {
+              headquarter: { name: "ASC" },
+              code: "ASC",
+            },
           }),
           ServicioAtencion.find({
             where: { status: true },
             order: { name: "ASC" },
           }),
           TurnoSedeServicio.find({
-            where: { headquarterId: user.headquarters },
             select: ["headquarterId", "serviceId"],
           }),
           TurnoSedeConfig.find({
             where: {
-              headquarterId: user.headquarters,
               isEnabled: true,
             },
             select: ["headquarterId", "slug"],
@@ -77,7 +77,6 @@ export class TurnosAtencionController {
       );
       const activeSessions = await SesionAtencion.find({
         where: {
-          headquarterId: user.headquarters,
           isActive: true,
         },
       });
@@ -424,9 +423,7 @@ export class TurnosAtencionController {
             code: sesion.modulo?.code,
             name: sesion.modulo?.name,
             floorId,
-            floor: TurnoFloorRoutingService.describeFloor(
-              sesion.modulo?.floor,
-            ),
+            floor: TurnoFloorRoutingService.describeFloor(sesion.modulo?.floor),
           },
           services: sesion.serviciosAsignados.map((s) => ({
             id: s.serviceId,

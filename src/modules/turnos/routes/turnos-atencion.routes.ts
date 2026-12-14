@@ -21,9 +21,10 @@ router.use(authorizeRoles([ROLE_IDS.ADMINISTRADOR, ROLE_IDS.RADICADOR]));
  *     responses:
  *       200:
  *         description: >-
- *          Módulos activos de la sede del usuario con su disponibilidad, floorId y el resumen floor
- *          ({ id, code, name } o null). services y servicesByHeadquarter solo incluyen servicios
- *          habilitados para esa sede. Cada módulo incluye headquarterSlug, null si no hay configuración pública habilitada.
+ *          Módulos activos de todas las sedes ordenados por nombre de sede y código de módulo, con su
+ *          disponibilidad, floorId y el resumen floor ({ id, code, name } o null). servicesByHeadquarter
+ *          incluye los servicios habilitados para cada sede. Cada módulo incluye headquarterSlug, null si no
+ *          hay configuración pública habilitada.
  */
 router.get("/opciones", TurnosAtencionController.getOpcionesSesion);
 

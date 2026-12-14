@@ -954,34 +954,56 @@ describe("Eventos de integración pública", () => {
     assert.equal(repository.mock.callCount(), 0);
   });
 
-  it("expone módulos disponibles, servicios activos y slug público de la sede como opciones", async (t) => {
+  it("expone módulos disponibles de todas las sedes ordenados por sede, servicios por sede y slug público como opciones", async (t) => {
     t.mock.method(Usuarios, "findOne", async () => ({ headquarters: 4 }));
     t.mock.method(ModuloAtencion, "find", async (options: FindManyOptions<ModuloAtencion>) => {
-      assert.deepEqual(options.where, { headquarterId: 4, isActive: true });
+      assert.deepEqual(options.where, { isActive: true });
       assert.deepEqual(options.relations, ["headquarter", "floor"]);
-      return [{
-        id: 1,
-        headquarterId: 4,
-        code: "M1",
-        name: "Módulo 1",
-        floorId: 22,
-        floor: { id: 22, code: "P2", name: "Piso 2" },
-        isActive: true,
-        headquarter: { name: "Sede Norte" },
-      }];
+      assert.deepEqual(options.order, { headquarter: { name: "ASC" }, code: "ASC" });
+      return [
+        {
+          id: 1,
+          headquarterId: 4,
+          code: "M1",
+          name: "Módulo 1",
+          floorId: 22,
+          floor: { id: 22, code: "P2", name: "Piso 2" },
+          isActive: true,
+          headquarter: { name: "Sede Norte" },
+        },
+        {
+          id: 2,
+          headquarterId: 5,
+          code: "M1",
+          name: "Módulo 1 Sur",
+          floorId: null,
+          floor: null,
+          isActive: true,
+          headquarter: { name: "Sede Sur" },
+        },
+      ];
     });
-    t.mock.method(ServicioAtencion, "find", async () => [{ id: 8, name: "Medicina", status: true }]);
+    t.mock.method(ServicioAtencion, "find", async () => [
+      { id: 8, name: "Medicina", status: true },
+      { id: 9, name: "Laboratorio", status: true },
+    ]);
     t.mock.method(SesionAtencion, "find", async (options: FindManyOptions<SesionAtencion>) => {
-      assert.deepEqual(options.where, { headquarterId: 4, isActive: true });
+      assert.deepEqual(options.where, { isActive: true });
       return [{ userId: 9, moduloId: 1, isActive: true }];
     });
     t.mock.method(TurnoSedeServicio, "find", async (options: FindManyOptions<TurnoSedeServicio>) => {
-      assert.deepEqual(options.where, { headquarterId: 4 });
-      return [{ headquarterId: 4, serviceId: 8 }];
+      assert.equal(options.where, undefined);
+      return [
+        { headquarterId: 4, serviceId: 8 },
+        { headquarterId: 5, serviceId: 9 },
+      ];
     });
     t.mock.method(TurnoSedeConfig, "find", async (options: FindManyOptions<TurnoSedeConfig>) => {
-      assert.deepEqual(options.where, { headquarterId: 4, isEnabled: true });
-      return [{ headquarterId: 4, slug: "sede-norte" }];
+      assert.deepEqual(options.where, { isEnabled: true });
+      return [
+        { headquarterId: 4, slug: "sede-norte" },
+        { headquarterId: 5, slug: "sede-sur" },
+      ];
     });
     const harness = responseHarness();
 
@@ -989,15 +1011,23 @@ describe("Eventos de integración pública", () => {
 
     assert.deepEqual(harness.errors, []);
     const modules = harness.body.modules as Array<Record<string, unknown>>;
-    assert.equal(modules.length, 1);
+    assert.equal(modules.length, 2);
     assert.equal(modules[0].headquarterSlug, "sede-norte");
     assert.equal(modules[0].isAvailable, false);
     assert.equal(modules[0].floorId, 22);
     assert.deepEqual(modules[0].floor, { id: 22, code: "P2", name: "Piso 2" });
     assert.equal("isPriority" in modules[0], false);
-    assert.deepEqual(harness.body.services, [{ id: 8, name: "Medicina" }]);
+    assert.equal(modules[1].headquarterSlug, "sede-sur");
+    assert.equal(modules[1].isAvailable, true);
+    assert.equal(modules[1].floorId, null);
+    assert.equal(modules[1].floor, null);
+    assert.deepEqual(harness.body.services, [
+      { id: 8, name: "Medicina" },
+      { id: 9, name: "Laboratorio" },
+    ]);
     assert.deepEqual(harness.body.servicesByHeadquarter, [
       { headquarterId: 4, services: [{ id: 8, name: "Medicina" }] },
+      { headquarterId: 5, services: [{ id: 9, name: "Laboratorio" }] },
     ]);
   });
 
