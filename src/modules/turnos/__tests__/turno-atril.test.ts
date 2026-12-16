@@ -15,6 +15,7 @@ import { TurnoAtrilLink } from "../entities/TurnoAtrilLink";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoSiteClassification } from "../entities/TurnoSiteClassification";
 import { SesionAtencion } from "../entities/SesionAtencion";
 import { Pacientes } from "../../patients/entities/pacientes";
 import { Sedes } from "../../catalog/entities/sedes";
@@ -688,7 +689,10 @@ describe("Canal de emisión registrado", () => {
         if (entity === Turno) return null;
         assert.fail("Entidad inesperada");
       },
-      find: async () => [{ serviceId: 2 }],
+      find: async (entity: unknown) =>
+        entity === TurnoSiteClassification
+          ? [{ classificationId: 8, opensAt: null, closesAt: null }]
+          : [{ serviceId: 2 }],
       create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
       save: async (entity: object) => {
         guardados.push(entity);

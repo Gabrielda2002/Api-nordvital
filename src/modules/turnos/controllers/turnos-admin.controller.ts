@@ -7,9 +7,10 @@ import { BadRequestError, NotFoundError } from "@core/utils/custom-errors";
 import { validateEntity } from "@core/utils/validation-helper";
 import { startOfDay, endOfDay, parseISO } from "date-fns";
 import { TurnoSiteServiceService } from "../services/turno-site-service.service";
+import { TurnoSiteClassificationService } from "../services/turno-site-classification.service";
 import { Sedes } from "../../catalog/entities/sedes";
 import { TurnoServiceCatalogService } from "../services/turno-service-catalog.service";
-  import { TurnoFloorAdminService } from "../services/turno-floor-admin.service";
+import { TurnoFloorAdminService } from "../services/turno-floor-admin.service";
 import { TurnoClassificationAdminService } from "../services/turno-classification-admin.service";
 import { parseBooleanFlag } from "@core/utils/boolean-helper";
 import { TurnoSocketService } from "../services/turno-socket.service";
@@ -57,27 +58,84 @@ export class TurnosAdminController {
     }
   }
 
-  static async getServiciosSede(req: Request, res: Response, next: NextFunction) {
+  static async getServiciosSede(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const headquarterId = Number(req.params.headquarterId);
       if (!Number.isInteger(headquarterId) || headquarterId <= 0) {
         throw new BadRequestError("El ID de sede no es válido");
       }
-      return res.json(await TurnoSiteServiceService.getAssignment(headquarterId));
+      return res.json(
+        await TurnoSiteServiceService.getAssignment(headquarterId),
+      );
     } catch (error) {
       next(error);
     }
   }
 
-  static async saveServiciosSede(req: Request, res: Response, next: NextFunction) {
+  static async saveServiciosSede(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const headquarterId = Number(req.params.headquarterId);
       if (!Number.isInteger(headquarterId) || headquarterId <= 0) {
         throw new BadRequestError("El ID de sede no es válido");
       }
-      const result = await TurnoSiteServiceService.replaceAssignment(headquarterId, req.body.serviceIds);
+      const result = await TurnoSiteServiceService.replaceAssignment(
+        headquarterId,
+        req.body.serviceIds,
+      );
       await TurnoSocketService.notificarCambioSesiones(headquarterId);
-      return res.json({ message: "Servicios de sede actualizados con éxito", ...result });
+      return res.json({
+        message: "Servicios de sede actualizados con éxito",
+        ...result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async getClasificacionesSede(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const headquarterId = Number(req.params.headquarterId);
+      if (!Number.isInteger(headquarterId) || headquarterId <= 0) {
+        throw new BadRequestError("El ID de sede no es válido");
+      }
+      return res.json(
+        await TurnoSiteClassificationService.getAssignment(headquarterId),
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async saveClasificacionesSede(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
+    try {
+      const headquarterId = Number(req.params.headquarterId);
+      if (!Number.isInteger(headquarterId) || headquarterId <= 0) {
+        throw new BadRequestError("El ID de sede no es válido");
+      }
+      const result = await TurnoSiteClassificationService.replaceAssignment(
+        headquarterId,
+        req.body?.classifications,
+      );
+      return res.json({
+        message: "Clasificaciones de sede actualizadas con éxito",
+        ...result,
+      });
     } catch (error) {
       next(error);
     }
@@ -106,7 +164,7 @@ export class TurnosAdminController {
           isFloorRoutingEnabled: c.isFloorRoutingEnabled,
           averageServiceMinutes: c.averageServiceMinutes,
           updatedAt: c.updatedAt,
-        }))
+        })),
       );
     } catch (error) {
       next(error);
@@ -129,7 +187,8 @@ export class TurnosAdminController {
         averageServiceMinutes = 10,
       } = req.body;
 
-      if (!headquarterId) throw new BadRequestError("El ID de sede es requerido");
+      if (!headquarterId)
+        throw new BadRequestError("El ID de sede es requerido");
       if (!slug) throw new BadRequestError("El slug de la sede es requerido");
       if (latitude === undefined || longitude === undefined) {
         throw new BadRequestError("La latitud y longitud son requeridas");
@@ -146,7 +205,7 @@ export class TurnosAdminController {
 
       const nextFloorRoutingEnabled =
         isFloorRoutingEnabled === undefined
-          ? config?.isFloorRoutingEnabled ?? false
+          ? (config?.isFloorRoutingEnabled ?? false)
           : parseBooleanFlag(isFloorRoutingEnabled);
       await TurnoFloorAdminService.assertCanChangeRoutingMode(
         parsedHeadquarterId,
@@ -180,7 +239,11 @@ export class TurnosAdminController {
   }
 
   /** Lista las solicitudes de atril pendientes de aprobación. */
-  static async listSolicitudesAtril(_req: Request, res: Response, next: NextFunction) {
+  static async listSolicitudesAtril(
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const solicitudes = await TurnoAtrilService.listPendingRequests();
       return res.json({
@@ -203,7 +266,11 @@ export class TurnosAdminController {
       if (!userId) throw new BadRequestError("Usuario no autenticado");
 
       const { code, headquarterId } = req.body ?? {};
-      const result = await TurnoAtrilService.approve(code, headquarterId, userId);
+      const result = await TurnoAtrilService.approve(
+        code,
+        headquarterId,
+        userId,
+      );
 
       return res.status(201).json({
         message: "Atril aprobado y vinculado a la sede",
@@ -226,7 +293,11 @@ export class TurnosAdminController {
   }
 
   /** Desvincula el atril de una sede y revoca su credencial. */
-  static async desvincularAtril(req: Request, res: Response, next: NextFunction) {
+  static async desvincularAtril(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const userId = Number(req.user?.id);
       if (!userId) throw new BadRequestError("Usuario no autenticado");
@@ -279,7 +350,7 @@ export class TurnosAdminController {
             m.announcementAudioKey,
             req,
           ),
-        }))
+        })),
       );
     } catch (error) {
       next(error);
@@ -294,8 +365,10 @@ export class TurnosAdminController {
       const { headquarterId, floorId, code, name, isActive = true } = req.body;
 
       if (!headquarterId) throw new BadRequestError("La sede es requerida");
-      if (!code) throw new BadRequestError("El código de ventanilla es requerido");
-      if (!name) throw new BadRequestError("El nombre de ventanilla es requerido");
+      if (!code)
+        throw new BadRequestError("El código de ventanilla es requerido");
+      if (!name)
+        throw new BadRequestError("El nombre de ventanilla es requerido");
 
       const parsedHeadquarterId = Number(headquarterId);
       if (!Number.isInteger(parsedHeadquarterId) || parsedHeadquarterId <= 0) {
@@ -358,33 +431,38 @@ export class TurnosAdminController {
               },
             );
 
-      const modulo = await ModuloAtencion.getRepository().manager.transaction("READ COMMITTED", async (manager) => {
-        await manager.findOne(Sedes, {
-          where: { id: existingModulo.headquarterId },
-          lock: { mode: "pessimistic_write" },
-        });
-        const currentModulo = await manager.findOne(ModuloAtencion, {
-          where: { id },
-          lock: { mode: "pessimistic_write" },
-        });
-        if (!currentModulo) throw new NotFoundError("Módulo no encontrado");
+      const modulo = await ModuloAtencion.getRepository().manager.transaction(
+        "READ COMMITTED",
+        async (manager) => {
+          await manager.findOne(Sedes, {
+            where: { id: existingModulo.headquarterId },
+            lock: { mode: "pessimistic_write" },
+          });
+          const currentModulo = await manager.findOne(ModuloAtencion, {
+            where: { id },
+            lock: { mode: "pessimistic_write" },
+          });
+          if (!currentModulo) throw new NotFoundError("Módulo no encontrado");
 
-        if (code) currentModulo.code = String(code).trim().toUpperCase();
-        if (name) currentModulo.name = String(name).trim();
-        if (isActive !== undefined) currentModulo.isActive = Boolean(isActive);
-        if (targetFloor !== undefined) {
-          currentModulo.floorId = targetFloor?.id ?? null;
-        }
+          if (code) currentModulo.code = String(code).trim().toUpperCase();
+          if (name) currentModulo.name = String(name).trim();
+          if (isActive !== undefined)
+            currentModulo.isActive = Boolean(isActive);
+          if (targetFloor !== undefined) {
+            currentModulo.floorId = targetFloor?.id ?? null;
+          }
 
-        await validateEntity(currentModulo);
-        return manager.save(currentModulo);
-      });
+          await validateEntity(currentModulo);
+          return manager.save(currentModulo);
+        },
+      );
       await TurnoSocketService.notificarCambioSesiones(modulo.headquarterId);
       if (modulo.name !== existingModulo.name) {
         // Solo se regenera el audio cuando cambió el nombre del destino.
-        void TurnoAnnouncementAudioService.enqueue(modulo.id, modulo.name).catch(
-          () => undefined,
-        );
+        void TurnoAnnouncementAudioService.enqueue(
+          modulo.id,
+          modulo.name,
+        ).catch(() => undefined);
       }
 
       return res.json({
@@ -503,7 +581,11 @@ export class TurnosAdminController {
   /**
    * Lista los servicios ofrecidos en un piso con sus franjas.
    */
-  static async getPisoServicios(req: Request, res: Response, next: NextFunction) {
+  static async getPisoServicios(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       return res.json(
         await TurnoFloorAdminService.getFloorServices(req.params.id),
@@ -516,7 +598,11 @@ export class TurnosAdminController {
   /**
    * Reemplaza el conjunto de servicios y franjas de un piso.
    */
-  static async savePisoServicios(req: Request, res: Response, next: NextFunction) {
+  static async savePisoServicios(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       const result = await TurnoFloorAdminService.replaceFloorServices(
         req.params.id,
@@ -536,7 +622,11 @@ export class TurnosAdminController {
   /**
    * Lista el catálogo completo de clasificaciones, incluidas las inactivas.
    */
-  static async listClasificaciones(_req: Request, res: Response, next: NextFunction) {
+  static async listClasificaciones(
+    _req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       return res.json(await TurnoClassificationAdminService.list());
     } catch (error) {
@@ -547,7 +637,11 @@ export class TurnosAdminController {
   /**
    * Crea una clasificación de turno.
    */
-  static async createClasificacion(req: Request, res: Response, next: NextFunction) {
+  static async createClasificacion(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       return res
         .status(201)
@@ -560,13 +654,14 @@ export class TurnosAdminController {
   /**
    * Actualiza el nombre o estado de una clasificación.
    */
-  static async updateClasificacion(req: Request, res: Response, next: NextFunction) {
+  static async updateClasificacion(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       return res.json(
-        await TurnoClassificationAdminService.update(
-          req.params.id,
-          req.body,
-        ),
+        await TurnoClassificationAdminService.update(req.params.id, req.body),
       );
     } catch (error) {
       next(error);
@@ -576,7 +671,11 @@ export class TurnosAdminController {
   /**
    * Elimina una clasificación sin turnos asociados.
    */
-  static async deleteClasificacion(req: Request, res: Response, next: NextFunction) {
+  static async deleteClasificacion(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ) {
     try {
       await TurnoClassificationAdminService.remove(req.params.id);
       return res.json({ message: "Clasificación eliminada con éxito" });
@@ -592,14 +691,20 @@ export class TurnosAdminController {
     try {
       const { headquarterId, startDate, endDate } = req.query;
 
-      const fechaInicio = startDate ? startOfDay(parseISO(String(startDate))) : startOfDay(new Date());
-      const fechaFin = endDate ? endOfDay(parseISO(String(endDate))) : endOfDay(new Date());
+      const fechaInicio = startDate
+        ? startOfDay(parseISO(String(startDate)))
+        : startOfDay(new Date());
+      const fechaFin = endDate
+        ? endOfDay(parseISO(String(endDate)))
+        : endOfDay(new Date());
 
-      const queryBuilder = Turno.createQueryBuilder("turno")
-        .where("turno.created_at BETWEEN :fechaInicio AND :fechaFin", {
+      const queryBuilder = Turno.createQueryBuilder("turno").where(
+        "turno.created_at BETWEEN :fechaInicio AND :fechaFin",
+        {
           fechaInicio,
           fechaFin,
-        });
+        },
+      );
 
       if (headquarterId) {
         queryBuilder.andWhere("turno.headquarter_id = :headquarterId", {
@@ -610,11 +715,21 @@ export class TurnosAdminController {
       const turnos = await queryBuilder.getMany();
 
       const total = turnos.length;
-      const finalizados = turnos.filter((t) => t.status === TurnoStatus.FINALIZADO).length;
-      const noAsistio = turnos.filter((t) => t.status === TurnoStatus.NO_ASISTIO).length;
-      const cancelados = turnos.filter((t) => t.status === TurnoStatus.CANCELADO).length;
-      const pendientes = turnos.filter((t) => t.status === TurnoStatus.PENDIENTE).length;
-      const enAtencion = turnos.filter((t) => t.status === TurnoStatus.EN_ATENCION).length;
+      const finalizados = turnos.filter(
+        (t) => t.status === TurnoStatus.FINALIZADO,
+      ).length;
+      const noAsistio = turnos.filter(
+        (t) => t.status === TurnoStatus.NO_ASISTIO,
+      ).length;
+      const cancelados = turnos.filter(
+        (t) => t.status === TurnoStatus.CANCELADO,
+      ).length;
+      const pendientes = turnos.filter(
+        (t) => t.status === TurnoStatus.PENDIENTE,
+      ).length;
+      const enAtencion = turnos.filter(
+        (t) => t.status === TurnoStatus.EN_ATENCION,
+      ).length;
 
       // Calcular tiempo promedio de espera (minutos entre created_at y called_at)
       const turnosLlamados = turnos.filter((t) => t.calledAt && t.createdAt);
@@ -622,16 +737,22 @@ export class TurnosAdminController {
         const diffMs = (t.calledAt?.getTime() || 0) - t.createdAt.getTime();
         return acc + Math.max(0, diffMs / 1000);
       }, 0);
-      const avgWaitMinutes = turnosLlamados.length > 0 ? Math.round(totalWaitSeconds / turnosLlamados.length / 60) : 0;
+      const avgWaitMinutes =
+        turnosLlamados.length > 0
+          ? Math.round(totalWaitSeconds / turnosLlamados.length / 60)
+          : 0;
 
       // Calcular tiempo promedio de atención (minutos entre started_at y finished_at)
       const turnosAtendidos = turnos.filter((t) => t.startedAt && t.finishedAt);
       const totalAttentionSeconds = turnosAtendidos.reduce((acc, t) => {
-        const diffMs = (t.finishedAt?.getTime() || 0) - (t.startedAt?.getTime() || 0);
+        const diffMs =
+          (t.finishedAt?.getTime() || 0) - (t.startedAt?.getTime() || 0);
         return acc + Math.max(0, diffMs / 1000);
       }, 0);
       const avgAttentionMinutes =
-        turnosAtendidos.length > 0 ? Math.round(totalAttentionSeconds / turnosAtendidos.length / 60) : 0;
+        turnosAtendidos.length > 0
+          ? Math.round(totalAttentionSeconds / turnosAtendidos.length / 60)
+          : 0;
 
       // Calcular promedio NPS
       const turnoIds = turnos.map((t) => t.id);
@@ -642,7 +763,9 @@ export class TurnosAdminController {
           .where("encuesta.turno_id IN (:...turnoIds)", { turnoIds })
           .getRawOne();
 
-        avgNps = encuestaStats?.avgRating ? Math.round(Number(encuestaStats.avgRating) * 10) / 10 : 0;
+        avgNps = encuestaStats?.avgRating
+          ? Math.round(Number(encuestaStats.avgRating) * 10) / 10
+          : 0;
       }
 
       return res.json({
@@ -668,8 +791,11 @@ export class TurnosAdminController {
           avgNpsRating: avgNps,
         },
         byPriority: {
-          general: turnos.filter((t) => t.priority === TurnoPriority.GENERAL).length,
-          prioritario: turnos.filter((t) => t.priority === TurnoPriority.PRIORITARIO).length,
+          general: turnos.filter((t) => t.priority === TurnoPriority.GENERAL)
+            .length,
+          prioritario: turnos.filter(
+            (t) => t.priority === TurnoPriority.PRIORITARIO,
+          ).length,
         },
       });
     } catch (error) {

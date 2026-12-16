@@ -6,6 +6,7 @@ import {
 import { validateEntity } from "@core/utils/validation-helper";
 import { Turno } from "../entities/Turno";
 import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoSiteClassification } from "../entities/TurnoSiteClassification";
 
 function normalizeCode(value: unknown): string {
   return typeof value === "string" ? value.trim().toUpperCase() : "";
@@ -45,7 +46,9 @@ export class TurnoClassificationAdminService {
     const classification = Object.assign(new TurnoClassification(), {
       code,
       name: normalizeName(input.name),
-      isActive: normalizeActive(input.isActive === undefined ? true : input.isActive),
+      isActive: normalizeActive(
+        input.isActive === undefined ? true : input.isActive,
+      ),
     });
     await validateEntity(classification);
 
@@ -100,7 +103,9 @@ export class TurnoClassificationAdminService {
           classification.name = normalizeName(input.name);
         }
         if (input.isActive !== undefined) {
-          Object.assign(classification, { isActive: normalizeActive(input.isActive) });
+          Object.assign(classification, {
+            isActive: normalizeActive(input.isActive),
+          });
         }
 
         await validateEntity(classification);
@@ -132,6 +137,17 @@ export class TurnoClassificationAdminService {
         if (usedByTurn) {
           throw new ConflictError(
             "No se puede eliminar una clasificación usada por turnos",
+          );
+        }
+
+        const assignedToSite = await manager.findOne(TurnoSiteClassification, {
+          where: { classificationId: id },
+          select: ["headquarterId"],
+        });
+
+        if (assignedToSite) {
+          throw new ConflictError(
+            "No se puede eliminar una clasificación asignada a una o más sedes",
           );
         }
 

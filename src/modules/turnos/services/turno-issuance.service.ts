@@ -18,11 +18,13 @@ import {
 } from "../entities/Turno";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
 import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoSiteClassification } from "../entities/TurnoSiteClassification";
 import { TurnoTracking } from "../entities/TurnoTracking";
 import { TurnoSedeServicio } from "../entities/TurnoSedeServicio";
 import { TurnoDayService } from "./turno-day.service";
 import { TurnoQueueService } from "./turno-queue.service";
 import { TurnoFloorRoutingService } from "./turno-floor-routing.service";
+import { TurnoSiteClassificationService } from "./turno-site-classification.service";
 import {
   CONFIRMATION_CLASSIFICATION_CODE,
   CONFIRMATION_SERVICE_CODE,
@@ -88,7 +90,8 @@ export class TurnoIssuanceService {
     const name = input.name?.trim();
     const phoneNumber = input.phoneNumber?.trim();
     if (!name) throw new BadRequestError("El nombre del paciente es requerido");
-    if (!phoneNumber) throw new BadRequestError("El número celular es requerido");
+    if (!phoneNumber)
+      throw new BadRequestError("El número celular es requerido");
 
     // Una identidad nueva aún no tiene fila para bloquear; serializar su alta por tipo.
     const documentType = await manager.findOne(TipoDocumento, {
@@ -120,14 +123,14 @@ export class TurnoIssuanceService {
   }
 
   // El método issue() crea un turno para un paciente, validando que no tenga turnos activos en el día y que la sede esté habilitada para turnos. Si el paciente no existe, se crea uno nuevo. Se utiliza una transacción para garantizar la consistencia de los datos.
-  static async issue(
-    input: IssueTurnInput,
-  ): Promise<{
+  static async issue(input: IssueTurnInput): Promise<{
     created: boolean;
     turno: Turno;
     service: ServicioAtencion;
   }> {
-    const classificationCode = this.normalizeClassification(input.classification);
+    const classificationCode = this.normalizeClassification(
+      input.classification,
+    );
     const requestedServiceId = this.resolveRequestedServiceId(
       input.serviceId,
       classificationCode,
@@ -140,7 +143,9 @@ export class TurnoIssuanceService {
           lock: { mode: "pessimistic_read" },
         });
         if (!classification) {
-          throw new BadRequestError("La clasificación del trámite no existe o está inactiva");
+          throw new BadRequestError(
+            "La clasificación del trámite no existe o está inactiva",
+          );
         }
         const confirmationService =
           classificationCode === CONFIRMATION_CLASSIFICATION_CODE
@@ -175,6 +180,38 @@ export class TurnoIssuanceService {
         });
         if (!headquarter)
           throw new NotFoundError("La sede no está habilitada para turnos");
+
+        const now = new Date();
+        const siteClassifications = await manager.find(
+          TurnoSiteClassification,
+          {
+            where: { headquarterId: input.headquarterId },
+          },
+        );
+        if (siteClassifications.length === 0) {
+          throw new BadRequestError(
+            "La sede no tiene clasificaciones de trámite configuradas",
+          );
+        }
+        const classificationAssignment = siteClassifications.find(
+          ({ classificationId }) => classificationId === classification.id,
+        );
+        if (!classificationAssignment) {
+          throw new BadRequestError(
+            "La clasificación seleccionada no está habilitada para esta sede",
+          );
+        }
+        const localTime = TurnoSiteClassificationService.getLocalTime(now);
+        if (
+          !TurnoSiteClassificationService.isOpen(
+            classificationAssignment,
+            localTime,
+          )
+        ) {
+          throw new BadRequestError(
+            "La clasificación seleccionada no está disponible en este horario",
+          );
+        }
 
         const siteAssignments = await manager.find(TurnoSedeServicio, {
           where: { headquarterId: input.headquarterId },
@@ -213,7 +250,6 @@ export class TurnoIssuanceService {
           );
         }
 
-        const now = new Date();
         const { start, end } = TurnoDayService.getRange(now);
         const issueChannel = input.issueChannel ?? TurnoIssueChannel.PUBLIC;
         const activeTurn = await manager.findOne(Turno, {

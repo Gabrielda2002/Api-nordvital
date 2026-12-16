@@ -5,6 +5,7 @@ import { Request, Response, NextFunction } from "express";
 import { DataSource, EntityManager, FindManyOptions, FindOneOptions, FindOptionsWhere } from "typeorm";
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoSiteClassification } from "../entities/TurnoSiteClassification";
 import { TurnoFloor } from "../entities/TurnoFloor";
 import { TurnoFloorService } from "../entities/TurnoFloorService";
 import { TurnoSedeConfig } from "../entities/TurnoSedeConfig";
@@ -145,8 +146,12 @@ describe("Eventos de integración pública", () => {
       ];
     });
     t.mock.method(TipoDocumento, "find", async () => []);
-    t.mock.method(TurnoClassification, "find", async (options: { where: object }) => {
-      assert.deepEqual(options.where, { isActive: true });
+    t.mock.method(TurnoSiteClassification, "find", async () => [
+      { classificationId: 4, opensAt: null, closesAt: null },
+      { classificationId: 5, opensAt: null, closesAt: null },
+    ]);
+    t.mock.method(TurnoClassification, "find", async (options: { where: { isActive: boolean } }) => {
+      assert.equal(options.where.isActive, true);
       return [
         { id: 4, code: "AUTORIZACIONES", name: "Autorizaciones", isActive: true },
         { id: 5, code: "CONFIRMACION_CITAS", name: "Confirmación de citas", isActive: true },
@@ -177,6 +182,7 @@ describe("Eventos de integración pública", () => {
     t.mock.method(TurnoSedeServicio, "find", async () => []);
     t.mock.method(ServicioAtencion, "find", async () => assert.fail("No debe consultar el catálogo global sin asignaciones"));
     t.mock.method(TipoDocumento, "find", async () => []);
+    t.mock.method(TurnoSiteClassification, "find", async () => []);
     t.mock.method(TurnoClassification, "find", async () => []);
     const harness = responseHarness();
 
@@ -198,6 +204,9 @@ describe("Eventos de integración pública", () => {
       return [{ serviceId: 2, opensAt: null, closesAt: null }];
     });
     t.mock.method(TipoDocumento, "find", async () => []);
+    t.mock.method(TurnoSiteClassification, "find", async () => [
+      { classificationId: 5, opensAt: null, closesAt: null },
+    ]);
     t.mock.method(TurnoClassification, "find", async () => [{
       code: "CONFIRMACION_CITAS",
       name: "Confirmación de citas",

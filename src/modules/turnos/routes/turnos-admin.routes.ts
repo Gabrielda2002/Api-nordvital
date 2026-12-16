@@ -291,6 +291,76 @@ router.put("/sedes/:headquarterId/servicios", administrador, TurnosAdminControll
 
 /**
  * @swagger
+ * /turnos/admin/sedes/{headquarterId}/clasificaciones:
+ *   get:
+ *     summary: Obtener el catálogo activo de clasificaciones y sus horarios asignados en una sede
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: headquarterId
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     responses:
+ *       200:
+ *         description: Catálogo activo con indicador de asignación y franja horaria (HH:mm o null para jornada completa)
+ *       404:
+ *         description: Sede no encontrada
+ */
+router.get("/sedes/:headquarterId/clasificaciones", TurnosAdminController.getClasificacionesSede);
+
+/**
+ * @swagger
+ * /turnos/admin/sedes/{headquarterId}/clasificaciones:
+ *   put:
+ *     summary: Reemplazar las clasificaciones y horarios asignados a una sede
+ *     tags: [Turnos - Administración]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: headquarterId
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [classifications]
+ *             properties:
+ *               classifications:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   required: [classificationId]
+ *                   properties:
+ *                     classificationId:
+ *                       type: integer
+ *                     opensAt:
+ *                       type: string
+ *                       nullable: true
+ *                       example: "07:00"
+ *                     closesAt:
+ *                       type: string
+ *                       nullable: true
+ *                       example: "12:00"
+ *     responses:
+ *       200:
+ *         description: Clasificaciones y horarios de la sede guardados
+ *       400:
+ *         description: Clasificaciones inválidas, duplicadas, inactivas o franja horaria inválida
+ *       404:
+ *         description: Sede no encontrada
+ */
+router.put("/sedes/:headquarterId/clasificaciones", administrador, TurnosAdminController.saveClasificacionesSede);
+
+/**
+ * @swagger
  * /turnos/admin/pisos:
  *   get:
  *     summary: Listar los pisos de una sede
@@ -500,7 +570,7 @@ router.post("/clasificaciones", administrador, TurnosAdminController.createClasi
  *       400:
  *         description: Intento de cambiar el código
  *   delete:
- *     summary: Eliminar una clasificación sin turnos
+ *     summary: Eliminar una clasificación sin turnos ni sedes asignadas
  *     tags: [Turnos - Administración]
  *     security:
  *       - bearerAuth: []
@@ -513,7 +583,7 @@ router.post("/clasificaciones", administrador, TurnosAdminController.createClasi
  *       200:
  *         description: Clasificación eliminada
  *       409:
- *         description: La clasificación está usada por turnos
+ *         description: La clasificación está usada por turnos o asignada a alguna sede
  */
 router.put("/clasificaciones/:id", administrador, TurnosAdminController.updateClasificacion);
 router.delete("/clasificaciones/:id", administrador, TurnosAdminController.deleteClasificacion);

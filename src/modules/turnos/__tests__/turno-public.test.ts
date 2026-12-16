@@ -8,6 +8,7 @@ import { TurnoQueueService } from "../services/turno-queue.service";
 import { TurnoFloorRoutingService } from "../services/turno-floor-routing.service";
 import { Turno, TurnoPriority, TurnoStatus } from "../entities/Turno";
 import { TurnoClassification } from "../entities/TurnoClassification";
+import { TurnoSiteClassification } from "../entities/TurnoSiteClassification";
 import { TurnoFloorService } from "../entities/TurnoFloorService";
 import { TurnoFloor } from "../entities/TurnoFloor";
 import { ModuloAtencion } from "../entities/ModuloAtencion";
@@ -98,6 +99,9 @@ describe("Ingreso a colas por piso", () => {
       },
       find: async (entity: unknown) => {
         assert.ok(siteLocked);
+        if (entity === TurnoSiteClassification) {
+          return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+        }
         if (entity === TurnoSedeServicio) return [assignment];
         if (entity === TurnoFloorService) return [floorOffer(1), floorOffer(2)];
         assert.equal(entity, SesionAtencion);
@@ -398,6 +402,9 @@ describe("Integración pública de turnos", () => {
         assert.fail("Entidad inesperada");
       },
       find: async (entity: unknown) => {
+        if (entity === TurnoSiteClassification) {
+          return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+        }
         assert.equal(entity, TurnoSedeServicio);
         return [{ serviceId: confirmationService.id }];
       },
@@ -447,7 +454,10 @@ describe("Integración pública de turnos", () => {
         }
         assert.fail("Entidad inesperada");
       },
-      find: async () => [{ serviceId: input.serviceId }],
+      find: async (entity: unknown) =>
+        entity === TurnoSiteClassification
+          ? [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }]
+          : [{ serviceId: input.serviceId }],
     } as unknown as EntityManager;
     t.mock.method(Turno, "getRepository", () => ({
       manager: {
@@ -481,7 +491,10 @@ describe("Integración pública de turnos", () => {
           if (entity === Turno) return null;
           assert.fail("Entidad inesperada");
         },
-        find: async () => [{ serviceId: input.serviceId }],
+        find: async (entity: unknown) =>
+          entity === TurnoSiteClassification
+            ? [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }]
+            : [{ serviceId: input.serviceId }],
         create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
         save: async (entity: object) => {
           saved.push(entity);
@@ -584,6 +597,9 @@ describe("Integración pública de turnos", () => {
           return { headquarterId: input.headquarterId };
         },
         find: async (entity: unknown, options: { where: { headquarterId: number } }) => {
+          if (entity === TurnoSiteClassification) {
+            return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+          }
           assert.equal(entity, TurnoSedeServicio);
           return [{ serviceId: options.where.headquarterId === 1 ? 2 : 10 }];
         },
@@ -645,7 +661,10 @@ describe("Integración pública de turnos", () => {
         if (entity === Turno) return null;
         assert.fail("Entidad inesperada");
       },
-      find: async () => [{ serviceId: input.serviceId }],
+      find: async (entity: unknown) =>
+        entity === TurnoSiteClassification
+          ? [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }]
+          : [{ serviceId: input.serviceId }],
       create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
       save: async (entity: object) => {
         saved.push(entity);
@@ -708,7 +727,10 @@ describe("Integración pública de turnos", () => {
         if (entity === Turno) return null;
         assert.fail("Entidad inesperada");
       },
-      find: async () => [{ serviceId: input.serviceId }],
+      find: async (entity: unknown) =>
+        entity === TurnoSiteClassification
+          ? [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }]
+          : [{ serviceId: input.serviceId }],
       create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
       save: async (entity: object) => {
         saved.push(entity);
@@ -775,6 +797,9 @@ describe("Integración pública de turnos", () => {
         assert.fail("No debe consultar turnos ni servicios para una sede sin asignaciones");
       },
       find: async (entity: unknown) => {
+        if (entity === TurnoSiteClassification) {
+          return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+        }
         assert.equal(entity, TurnoSedeServicio);
         return [];
       },
@@ -800,6 +825,9 @@ describe("Integración pública de turnos", () => {
         assert.fail("No debe continuar la emisión si el servicio no está asignado");
       },
       find: async (entity: unknown) => {
+        if (entity === TurnoSiteClassification) {
+          return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+        }
         assert.equal(entity, TurnoSedeServicio);
         return [{ serviceId: 99 }];
       },
@@ -827,6 +855,9 @@ describe("Integración pública de turnos", () => {
           throw new Error("Entidad inesperada en la emisión");
         },
         find: async (entity: unknown) => {
+          if (entity === TurnoSiteClassification) {
+            return [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }];
+          }
           assert.equal(entity, TurnoSedeServicio);
           return [{ serviceId: input.serviceId }];
         },
@@ -851,7 +882,10 @@ describe("Integración pública de turnos", () => {
         if (entity === Turno) return null;
         assert.fail("Entidad inesperada");
       },
-      find: async () => [{ serviceId: input.serviceId }],
+      find: async (entity: unknown) =>
+        entity === TurnoSiteClassification
+          ? [{ classificationId: activeClassification.id, opensAt: null, closesAt: null }]
+          : [{ serviceId: input.serviceId }],
       create: (entity: new () => object, values: object) => Object.assign(new entity(), values),
       save: async (entity: object) => {
         if (entity instanceof Turno) entity.id = 9;
